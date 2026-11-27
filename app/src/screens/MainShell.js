@@ -9,22 +9,24 @@ import AdminPanel from './AdminPanel';
 
 export default function MainShell({ navigation }) {
   const { theme, isDark, toggleTheme } = useTheme();
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, isManager, isAssistant, isAccountant, isFiscal, canManageServices, roleLabel, logout } = useAuth();
   const styles = getStyles(theme);
 
-  const tabs = isAdmin
-    ? [
-        { key: 'services', label: '🔧 Serviços (SS)' },
-        { key: 'history', label: '🚛 Prontuário (Chassi/Placa)' },
-        { key: 'financial', label: '📊 Relatório Financeiro (DANFE)' },
-        { key: 'admin', label: '⚙️ Administração' },
-      ]
-    : [
-        { key: 'financial', label: '📊 Relatório p/ Emissão DANFE' },
-        { key: 'history', label: '🚛 Histórico de Caminhões' },
-      ];
+  // Montagem das abas baseadas no cargo:
+  const tabs = [];
+  if (canManageServices || isFiscal) {
+    tabs.push({ key: 'services', label: '🔧 Serviços & Notas' });
+  }
+  tabs.push({ key: 'history', label: '🚛 Prontuário (Chassi/Placa)' });
+  if (isAdmin || isAccountant || isFiscal) {
+    tabs.push({ key: 'financial', label: '📊 Relatório Financeiro (DANFE)' });
+  }
+  if (isAdmin) {
+    tabs.push({ key: 'admin', label: '⚙️ Equipe & Certificado' });
+  }
 
-  const [activeTab, setActiveTab] = useState(isAdmin ? 'services' : 'financial');
+  const defaultTab = canManageServices || isFiscal ? 'services' : 'financial';
+  const [activeTab, setActiveTab] = useState(defaultTab);
   const [historyFilterChassi, setHistoryFilterChassi] = useState('');
 
   const handleOpenTruckHistory = (chassiOrPlaca) => {
@@ -44,7 +46,7 @@ export default function MainShell({ navigation }) {
             <View>
               <Text style={styles.brandName}>KRR Reparações</Text>
               <Text style={styles.userRoleText}>
-                {isAdmin ? '👑 Administrador' : '👨‍💼 Portal do Contador'} • {user?.name || user?.email}
+                {roleLabel} • {user?.name || user?.email}
               </Text>
             </View>
           </View>
@@ -88,7 +90,7 @@ export default function MainShell({ navigation }) {
 
       {/* Active Tab Content */}
       <View style={styles.body}>
-        {activeTab === 'services' && isAdmin ? (
+        {activeTab === 'services' ? (
           <Dashboard
             navigation={navigation}
             onOpenTruckHistory={handleOpenTruckHistory}

@@ -17,6 +17,7 @@ import { useTheme } from '../context/ThemeContext';
 import { api } from '../services/api';
 import AnalyticsCharts from '../components/AnalyticsCharts';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
+import InvoiceManagerModal from '../components/InvoiceManagerModal';
 
 const months = [
   { label: 'Ano Inteiro', value: -1 },
@@ -57,6 +58,7 @@ export default function FinancialReport() {
   // NF Modal
   const [nfModalService, setNfModalService] = useState(null);
   const [numeroNfInput, setNumeroNfInput] = useState('');
+  const [invoiceModalService, setInvoiceModalService] = useState(null);
 
   // DANFE text preview modal
   const [danfeTextModal, setDanfeTextModal] = useState('');
@@ -533,25 +535,30 @@ export default function FinancialReport() {
                   <TouchableOpacity
                     style={[
                       styles.nfActionBtn,
-                      item.nfEmitida
+                      item.notasFiscais && item.notasFiscais.length > 0
+                        ? { backgroundColor: theme.primarySoft, borderColor: theme.primary }
+                        : item.nfEmitida
                         ? { backgroundColor: theme.successSoft, borderColor: theme.success }
                         : { backgroundColor: theme.primarySoft, borderColor: theme.primary },
                     ]}
-                    onPress={() => {
-                      setNfModalService(item);
-                      setNumeroNfInput(item.numeroNf || '');
-                    }}
+                    onPress={() => setInvoiceModalService(item)}
                   >
                     <Text
                       style={{
                         fontSize: 12,
                         fontWeight: '700',
-                        color: item.nfEmitida ? theme.success : theme.primary,
+                        color: item.notasFiscais && item.notasFiscais.length > 0
+                          ? theme.primary
+                          : item.nfEmitida
+                          ? theme.success
+                          : theme.primary,
                       }}
                     >
-                      {item.nfEmitida
+                      {item.notasFiscais && item.notasFiscais.length > 0
+                        ? `📄 ${item.notasFiscais.length} NF(s) Anexa(s)`
+                        : item.nfEmitida
                         ? `✅ NF ${item.numeroNf ? `#${item.numeroNf}` : 'Emitida'}`
-                        : '🧾 Marcar NF Emitida'}
+                        : '🧾 Anexar / Marcar NF'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -718,6 +725,13 @@ export default function FinancialReport() {
         onClose={() => setPhotoModalService(null)}
         onUpdated={() => loadData()}
         readOnly
+      />
+      <InvoiceManagerModal
+        visible={Boolean(invoiceModalService)}
+        service={invoiceModalService}
+        onClose={() => setInvoiceModalService(null)}
+        onUpdated={() => loadData()}
+        theme={theme}
       />
     </ScrollView>
   );

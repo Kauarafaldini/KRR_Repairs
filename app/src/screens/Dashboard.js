@@ -20,6 +20,7 @@ import { api } from '../services/api';
 import { compressImageDataUrl } from '../utils/imageCompressor';
 import AnalyticsCharts from '../components/AnalyticsCharts';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
+import InvoiceManagerModal from '../components/InvoiceManagerModal';
 
 const QUICK_SERVICES = [
   'Montagem de Cabine',
@@ -77,6 +78,9 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
 
   // Modal de Fotos do Caminhão (Antes / Depois)
   const [photoModalService, setPhotoModalService] = useState(null);
+
+  // Modal de Notas Fiscais e Tramitação
+  const [invoiceModalService, setInvoiceModalService] = useState(null);
 
   const notify = (title, msg) => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -397,27 +401,55 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
           </View>
 
           <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-            {item.nfEmitida ? (
-              <View style={[styles.badge, { backgroundColor: theme.primarySoft }]}>
+            {item.notasFiscais && item.notasFiscais.length > 0 ? (
+              <TouchableOpacity
+                style={[styles.badge, { backgroundColor: theme.primarySoft }]}
+                onPress={() => setInvoiceModalService(item)}
+              >
                 <Text style={[styles.badgeText, { color: theme.primary }]}>
-                  🧾 NF {item.numeroNf ? `#${item.numeroNf}` : 'Emitida'}
+                  📄 {item.notasFiscais.length} NF(s) Anexa(s)
                 </Text>
-              </View>
+              </TouchableOpacity>
+            ) : item.nfEmitida ? (
+              <TouchableOpacity
+                style={[styles.badge, { backgroundColor: theme.primarySoft }]}
+                onPress={() => setInvoiceModalService(item)}
+              >
+                <Text style={[styles.badgeText, { color: theme.primary }]}>
+                  🧾 NF #{item.numeroNf || 'Emitida'}
+                </Text>
+              </TouchableOpacity>
             ) : null}
             <TouchableOpacity
-              onPress={() => handleToggleStatus(item)}
+              onPress={() => setInvoiceModalService(item)}
               style={[
                 styles.badge,
-                { backgroundColor: isLaunched ? theme.successSoft : theme.cardAlt },
+                {
+                  backgroundColor:
+                    item.workflowStatus === 'concluido_enviado'
+                      ? theme.successSoft
+                      : item.workflowStatus === 'liberado_faturamento'
+                      ? theme.primarySoft
+                      : item.workflowStatus === 'finalizado_aguardando_liberacao'
+                      ? theme.warningSoft || theme.cardAlt
+                      : theme.cardAlt,
+                },
               ]}
             >
               <Text
                 style={[
                   styles.badgeText,
-                  { color: isLaunched ? theme.success : theme.textSecondary },
+                  {
+                    color:
+                      item.workflowStatus === 'concluido_enviado'
+                        ? theme.success
+                        : item.workflowStatus === 'liberado_faturamento'
+                        ? theme.primary
+                        : theme.textSecondary,
+                  },
                 ]}
               >
-                {item.status || 'Não Lançado'}
+                {item.status || 'Em Serviço'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -534,6 +566,15 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
               <Text style={styles.defineValueBtnText}>💰 Definir Valor / Serviço</Text>
             </TouchableOpacity>
           ) : null}
+
+          <TouchableOpacity
+            style={[styles.photosBtn, { backgroundColor: theme.primary }]}
+            onPress={() => setInvoiceModalService(item)}
+          >
+            <Text style={[styles.photosBtnText, { color: '#fff' }]}>
+              📄 Notas Fiscais ({item.notasFiscais?.length || (item.nfEmitida ? 1 : 0)}) & Tramitação
+            </Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.photosBtn}
@@ -783,6 +824,15 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
         service={photoModalService}
         onClose={() => setPhotoModalService(null)}
         onUpdated={() => loadServices()}
+      />
+
+      {/* Modal: Gestão de Notas Fiscais e Tramitação de Fluxo */}
+      <InvoiceManagerModal
+        visible={Boolean(invoiceModalService)}
+        service={invoiceModalService}
+        onClose={() => setInvoiceModalService(null)}
+        onUpdated={() => loadServices()}
+        theme={theme}
       />
 
       {/* Modal: Confirmação rápida de Foto SS Escaneada */}

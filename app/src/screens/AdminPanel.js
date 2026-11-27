@@ -19,15 +19,16 @@ export default function AdminPanel() {
   const { user, dbStatus, refreshSession } = useAuth();
   const styles = getStyles(theme);
 
-  const [accountants, setAccountants] = useState([]);
+  const [team, setTeam] = useState([]);
   const [certInfo, setCertInfo] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Novo Contador states
-  const [accName, setAccName] = useState('');
-  const [accEmail, setAccEmail] = useState('');
-  const [accPassword, setAccPassword] = useState('');
-  const [creatingAcc, setCreatingAcc] = useState(false);
+  // Novo Membro da Equipe states
+  const [memberName, setMemberName] = useState('');
+  const [memberEmail, setMemberEmail] = useState('');
+  const [memberPassword, setMemberPassword] = useState('');
+  const [memberRole, setMemberRole] = useState('manager'); // 'manager', 'assistant', 'accountant', 'fiscal'
+  const [creatingMember, setCreatingMember] = useState(false);
 
   // Certificado Digital states
   const [selectedCertFile, setSelectedCertFile] = useState(null); // { fileName, mimeType, fileBase64, size }
@@ -55,11 +56,11 @@ export default function AdminPanel() {
   const loadAdminData = useCallback(async () => {
     setLoading(true);
     try {
-      const [accList, certRes] = await Promise.all([
-        api.listAccountants(),
+      const [teamList, certRes] = await Promise.all([
+        api.listTeam(),
         api.getCertificateInfo(),
       ]);
-      setAccountants(accList);
+      setTeam(teamList);
       if (certRes?.certificate) {
         setCertInfo(certRes.certificate);
         setCnpjEmpresa(certRes.certificate.cnpjEmpresa || '');
@@ -82,45 +83,46 @@ export default function AdminPanel() {
     loadAdminData();
   }, [loadAdminData]);
 
-  const handleCreateAccountant = async () => {
-    if (!accName.trim() || !accEmail.trim() || !accPassword) {
-      notify('Atenção', 'Preencha o nome, e-mail e senha para o contador.');
+  const handleCreateMember = async () => {
+    if (!memberName.trim() || !memberEmail.trim() || !memberPassword) {
+      notify('Atenção', 'Preencha o nome, e-mail e senha do usuário.');
       return;
     }
-    setCreatingAcc(true);
+    setCreatingMember(true);
     try {
-      await api.createAccountant({
-        name: accName.trim(),
-        email: accEmail.trim(),
-        password: accPassword,
+      await api.createTeamMember({
+        name: memberName.trim(),
+        email: memberEmail.trim(),
+        password: memberPassword,
+        role: memberRole,
       });
-      setAccName('');
-      setAccEmail('');
-      setAccPassword('');
-      notify('Sucesso', 'Acesso do contador criado com sucesso!');
+      setMemberName('');
+      setMemberEmail('');
+      setMemberPassword('');
+      notify('Sucesso', 'Membro da equipe criado com sucesso!');
       loadAdminData();
     } catch (err) {
-      notify('Erro', err.message || 'Erro ao criar contador.');
+      notify('Erro', err.message || 'Erro ao criar usuário.');
     } finally {
-      setCreatingAcc(false);
+      setCreatingMember(false);
     }
   };
 
-  const handleToggleAccountant = async (acc) => {
+  const handleToggleMember = async (m) => {
     try {
-      await api.updateAccountant(acc.id, { active: !acc.active });
+      await api.updateTeamMember(m.id, { active: !m.active });
       loadAdminData();
     } catch (err) {
       notify('Erro', err.message);
     }
   };
 
-  const handleDeleteAccountant = async (acc) => {
+  const handleDeleteMember = async (m) => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      if (!window.confirm(`Remover o acesso do contador ${acc.email}?`)) return;
+      if (!window.confirm(`Remover o acesso de ${m.name} (${m.email})?`)) return;
     }
     try {
-      await api.deleteAccountant(acc.id);
+      await api.deleteTeamMember(m.id);
       loadAdminData();
     } catch (err) {
       notify('Erro', err.message);
@@ -241,21 +243,21 @@ export default function AdminPanel() {
         <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} />
       ) : null}
 
-      {/* SEÇÃO 1: ACESSO DO CONTADOR */}
+      {/* SEÇÃO 1: GESTÃO DE EQUIPE E CARGOS */}
       <View style={styles.sectionCard}>
-        <Text style={styles.sectionTitle}>👨‍💼 Criar e Gerenciar Acesso do Contador</Text>
+        <Text style={styles.sectionTitle}>👥 Equipe, Cargos & Acessos</Text>
         <Text style={styles.sectionDesc}>
-          O contador terá acesso exclusivo ao Relatório Financeiro para emitir a DANFE de Serviço e baixar o certificado digital.
+          Defina quem é o Chefe da Reforma, Assistente, Contador e Responsável Fiscal da empresa.
         </Text>
 
         <View style={styles.rowWrap}>
           <View style={{ flex: 1, minWidth: 200 }}>
-            <Text style={styles.label}>Nome do Contador / Escritório</Text>
+            <Text style={styles.label}>Nome do Colaborador</Text>
             <TextInput
               style={styles.input}
-              value={accName}
-              onChangeText={setAccName}
-              placeholder="Ex: Contabilidade Silva"
+              value={memberName}
+              onChangeText={setMemberName}
+              placeholder="Ex: João (Chefe da Oficina)"
               placeholderTextColor={theme.textMuted}
             />
           </View>
@@ -263,86 +265,132 @@ export default function AdminPanel() {
             <Text style={styles.label}>E-mail de Login</Text>
             <TextInput
               style={styles.input}
-              value={accEmail}
-              onChangeText={setAccEmail}
+              value={memberEmail}
+              onChangeText={setMemberEmail}
               autoCapitalize="none"
               keyboardType="email-address"
-              placeholder="contador@escritorio.com.br"
+              placeholder="colaborador@empresa.com"
               placeholderTextColor={theme.textMuted}
             />
           </View>
-          <View style={{ flex: 1, minWidth: 180 }}>
+          <View style={{ flex: 1, minWidth: 160 }}>
             <Text style={styles.label}>Senha Inicial</Text>
             <TextInput
               style={styles.input}
-              value={accPassword}
-              onChangeText={setAccPassword}
+              value={memberPassword}
+              onChangeText={setMemberPassword}
               placeholder="Mínimo 6 caracteres"
               placeholderTextColor={theme.textMuted}
             />
           </View>
         </View>
 
+        {/* Seletor de Cargo */}
+        <Text style={[styles.label, { marginTop: 6 }]}>Cargo / Função na Plataforma</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+          {[
+            { key: 'manager', label: '🔨 Chefe da Reforma' },
+            { key: 'assistant', label: '📋 Assistente da Reforma' },
+            { key: 'accountant', label: '👨‍💼 Contador (Fiscal)' },
+            { key: 'fiscal', label: '🏢 Responsável Fiscal da Empresa' },
+          ].map((r) => {
+            const isSel = memberRole === r.key;
+            return (
+              <TouchableOpacity
+                key={r.key}
+                style={[
+                  styles.smallBtn,
+                  { paddingHorizontal: 12, paddingVertical: 8 },
+                  isSel && { backgroundColor: theme.primary, borderColor: theme.primary },
+                ]}
+                onPress={() => setMemberRole(r.key)}
+              >
+                <Text style={[styles.smallBtnText, isSel && { color: '#fff', fontWeight: '800' }]}>
+                  {r.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
         <TouchableOpacity
           style={styles.primaryBtn}
-          onPress={handleCreateAccountant}
-          disabled={creatingAcc}
+          onPress={handleCreateMember}
+          disabled={creatingMember}
         >
           <Text style={styles.primaryBtnText}>
-            {creatingAcc ? 'Criando acesso...' : '+ Criar Acesso do Contador'}
+            {creatingMember ? 'Cadastrando membro...' : '+ Adicionar Membro da Equipe'}
           </Text>
         </TouchableOpacity>
 
-        {/* Lista de Contadores */}
-        <View style={{ marginTop: 20 }}>
+        {/* Lista de Membros da Equipe */}
+        <View style={{ marginTop: 22 }}>
           <Text style={styles.subHeading}>
-            Contadores Cadastrados ({accountants.length})
+            Equipe Cadastrada ({team.length})
           </Text>
-          {accountants.length === 0 ? (
+          {team.length === 0 ? (
             <Text style={styles.mutedInfo}>
-              Nenhum contador cadastrado ainda. Crie o acesso no formulário acima.
+              Nenhum membro cadastrado ainda. Adicione no formulário acima.
             </Text>
           ) : (
-            accountants.map((acc) => (
-              <View key={acc.id} style={styles.userRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.userName}>{acc.name}</Text>
-                  <Text style={styles.userEmail}>{acc.email}</Text>
-                </View>
-                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      { backgroundColor: acc.active ? theme.successSoft : theme.dangerSoft },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '700',
-                        color: acc.active ? theme.success : theme.danger,
-                      }}
-                    >
-                      {acc.active ? 'Ativo' : 'Bloqueado'}
-                    </Text>
+            team.map((m) => {
+              const roleDisplayMap = {
+                admin: '👑 Administrador',
+                manager: '🔨 Chefe da Reforma',
+                assistant: '📋 Assistente da Reforma',
+                accountant: '👨‍💼 Contador',
+                fiscal: '🏢 Resp. Fiscal',
+              };
+              return (
+                <View key={m.id} style={styles.userRow}>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Text style={styles.userName}>{m.name}</Text>
+                      <Text style={{ fontSize: 11, color: theme.primary, fontWeight: '700' }}>
+                        {roleDisplayMap[m.role] || m.role}
+                      </Text>
+                    </View>
+                    <Text style={styles.userEmail}>{m.email}</Text>
                   </View>
-                  <TouchableOpacity
-                    style={styles.smallBtn}
-                    onPress={() => handleToggleAccountant(acc)}
-                  >
-                    <Text style={styles.smallBtnText}>
-                      {acc.active ? 'Bloquear' : 'Ativar'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.smallBtn, { backgroundColor: theme.dangerSoft }]}
-                    onPress={() => handleDeleteAccountant(acc)}
-                  >
-                    <Text style={[styles.smallBtnText, { color: theme.danger }]}>Excluir</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        { backgroundColor: m.active ? theme.successSoft : theme.dangerSoft },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: m.active ? theme.success : theme.danger,
+                        }}
+                      >
+                        {m.active ? 'Ativo' : 'Bloqueado'}
+                      </Text>
+                    </View>
+                    {m.role !== 'admin' && (
+                      <>
+                        <TouchableOpacity
+                          style={styles.smallBtn}
+                          onPress={() => handleToggleMember(m)}
+                        >
+                          <Text style={styles.smallBtnText}>
+                            {m.active ? 'Bloquear' : 'Ativar'}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.smallBtn, { backgroundColor: theme.dangerSoft }]}
+                          onPress={() => handleDeleteMember(m)}
+                        >
+                          <Text style={[styles.smallBtnText, { color: theme.danger }]}>Excluir</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
                 </View>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
       </View>

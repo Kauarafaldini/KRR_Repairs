@@ -181,6 +181,76 @@ export const api = {
   },
 
   // ACCOUNTANTS (ADMIN)
+  async listTeam() {
+    try {
+      return await request('/users/team');
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const users = await ensureOfflineUsers();
+      return users;
+    }
+  },
+
+  async createTeamMember({ name, email, password, role }) {
+    try {
+      return await request('/users/team', {
+        method: 'POST',
+        body: JSON.stringify({ name, email, password, role }),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const users = await ensureOfflineUsers();
+      const norm = String(email).toLowerCase().trim();
+      if (users.some((u) => u.email === norm)) {
+        throw new Error('Já existe um usuário com este e-mail.');
+      }
+      const created = {
+        id: `user-${Date.now()}`,
+        name: String(name).trim(),
+        email: norm,
+        passwordPlain: password,
+        role: role || 'accountant',
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      users.push(created);
+      await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(users));
+      return created;
+    }
+  },
+
+  async updateTeamMember(id, payload) {
+    try {
+      return await request(`/users/team/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const users = await ensureOfflineUsers();
+      const idx = users.findIndex((u) => u.id === id);
+      if (idx === -1) throw new Error('Usuário não encontrado.');
+      if (payload.active !== undefined) users[idx].active = payload.active;
+      if (payload.name !== undefined) users[idx].name = payload.name;
+      if (payload.role !== undefined) users[idx].role = payload.role;
+      if (payload.newPassword) users[idx].passwordPlain = payload.newPassword;
+      await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(users));
+      return users[idx];
+    }
+  },
+
+  async deleteTeamMember(id) {
+    try {
+      return await request(`/users/team/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const users = await ensureOfflineUsers();
+      const filtered = users.filter((u) => u.id !== id);
+      await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(filtered));
+      return { success: true };
+    }
+  },
+
   async listAccountants() {
     try {
       return await request('/users/accountants');
@@ -345,18 +415,85 @@ export const api = {
     }
   },
 
-  async updateServiceNf(id, { nfEmitida, numeroNf, status }) {
+  async updateWorkflowStatus(id, workflowStatus, observacao) {
+    try {
+      return await request(`/services/${encodeURIComponent(id)}/workflow`, {
+        method: 'PATCH',
+        body: JSON.stringify({ workflowStatus, observacao }),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const statusMap = {
+        em_servico: 'Em Serviço',
+        finalizado_aguardando_liberacao: 'Finalizado (Aguardando Liberação)',
+        liberado_faturamento: 'Liberado para Faturamento',
+        com_contador: 'Em Faturamento / Com Contador',
+        nota_emitida: 'Nota Emitida (Aguardando Envio)',
+        concluido_enviado: 'Concluído / Enviado',
+      };
+      return this.updateService(id, {
+        workflowStatus,
+        status: statusMap[workflowStatus] || workflowStatus,
+      });
+    }
+  },
+
+  async attachInvoice(id, invoicePayload) {
+    try {
+      return await request(`/services/${encodeURIComponent(id)}/invoices`, {
+        method: 'POST',
+        body: JSON.stringify(invoicePayload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const service = (await this.listServices()).find((s) => s.id === id || s.data === id);
+      const existing = Array.isArray(service?.notasFiscais) ? service.notasFiscais : [];
+      const newInv = {
+        id: `nf-${Date.now()}`,
+        ...invoicePayload,
+        enviadoEm: new Date().toISOString(),
+      };
+      const updatedInvoices = [newInv, ...existing];
+      return this.updateService(id, {
+        notasFiscais: updatedInvoices,
+        nfEmitida: true,
+        numeroNf: invoicePayload.numeroNf || service?.numeroNf || '',
+        workflowStatus: 'nota_emitida',
+        status: 'Nota Emitida (Aguardando Envio)',
+      });
+    }
+  },
+
+  async removeInvoice(id, invoiceId) {
+    try {
+      return await request(`/services/${encodeURIComponent(id)}/invoices/${encodeURIComponent(invoiceId)}`, {
+        method: 'DELETE',
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const service = (await this.listServices()).find((s) => s.id === id || s.data === id);
+      const existing = Array.isArray(service?.notasFiscais) ? service.notasFiscais : [];
+      const filtered = existing.filter((inv) => inv.id !== invoiceId);
+      return this.updateService(id, {
+        notasFiscais: filtered,
+        nfEmitida: filtered.length > 0,
+      });
+    }
+  },
+
+  async updateServiceNf(id, { nfEmitida, numeroNf, status, workflowStatus }) {
     try {
       return await request(`/services/${encodeURIComponent(id)}/nf`, {
         method: 'PATCH',
-        body: JSON.stringify({ nfEmitida, numeroNf, status }),
+        body: JSON.stringify({ nfEmitida, numeroNf, status, workflowStatus }),
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       return this.updateService(id, {
         nfEmitida,
         numeroNf,
-        status: status || (nfEmitida ? 'Lançado' : undefined),
+        status: status || (nfEmitida ? 'Nota Emitida (Aguardando Envio)' : undefined),
+        workflowStatus: workflowStatus || (nfEmitida ? 'nota_emitida' : undefined),
       });
     }
   },

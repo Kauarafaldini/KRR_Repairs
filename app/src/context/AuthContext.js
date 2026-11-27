@@ -6,7 +6,12 @@ const AuthContext = createContext({
   dbStatus: null,
   loading: true,
   isAdmin: false,
+  isManager: false,
+  isAssistant: false,
   isAccountant: false,
+  isFiscal: false,
+  canManageServices: false,
+  roleLabel: '',
   login: async () => {},
   logout: async () => {},
   refreshSession: async () => {},
@@ -52,14 +57,35 @@ export function AuthProvider({ children }) {
     setUser(null);
   };
 
+  const role = user?.role || '';
+  const isAdmin = role === 'admin';
+  const isManager = role === 'manager';
+  const isAssistant = role === 'assistant';
+  const isAccountant = role === 'accountant';
+  const isFiscal = role === 'fiscal';
+  const canManageServices = isAdmin || isManager || isAssistant;
+
+  const roleLabelMap = {
+    admin: '👑 Administrador',
+    manager: '🔨 Chefe da Reforma',
+    assistant: '📋 Assistente da Reforma',
+    accountant: '👨‍💼 Contador (Escritório Fiscal)',
+    fiscal: '🏢 Responsável Fiscal da Empresa',
+  };
+
   return (
     <AuthContext.Provider
       value={{
         user,
         dbStatus,
         loading,
-        isAdmin: user?.role === 'admin',
-        isAccountant: user?.role === 'accountant',
+        isAdmin,
+        isManager,
+        isAssistant,
+        isAccountant,
+        isFiscal,
+        canManageServices,
+        roleLabel: roleLabelMap[role] || '👤 Usuário',
         login,
         logout,
         refreshSession,

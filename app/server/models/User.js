@@ -21,7 +21,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['admin', 'accountant'],
+      enum: ['admin', 'manager', 'assistant', 'accountant', 'fiscal'],
       default: 'accountant',
       index: true,
     },

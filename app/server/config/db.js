@@ -137,6 +137,18 @@ const store = {
     return normalizeDoc(db.users.find((u) => String(u._id || u.id) === String(id)) || null);
   },
 
+  async listUsers() {
+    if (mongoConnected) {
+      const docs = await User.find({}).sort({ createdAt: -1 });
+      return docs.map(normalizeDoc);
+    }
+    const db = readLocalFile();
+    return db.users
+      .slice()
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+      .map(normalizeDoc);
+  },
+
   async listAccountants() {
     if (mongoConnected) {
       const docs = await User.find({ role: 'accountant' }).sort({ createdAt: -1 });
@@ -253,7 +265,13 @@ const store = {
       servicoRealizado: textoServico,
       valor: numValor,
       valorPendente,
-      status: serviceData.status || 'Não Lançado',
+      status: serviceData.status || 'Em Serviço',
+      workflowStatus: serviceData.workflowStatus || 'em_servico',
+      liberadoPor: serviceData.liberadoPor || '',
+      dataLiberacao: serviceData.dataLiberacao || null,
+      enviadoResponsavelPor: serviceData.enviadoResponsavelPor || '',
+      dataEnvioResponsavel: serviceData.dataEnvioResponsavel || null,
+      notasFiscais: Array.isArray(serviceData.notasFiscais) ? serviceData.notasFiscais : [],
       nfEmitida: Boolean(serviceData.nfEmitida),
       numeroNf: String(serviceData.numeroNf || '').trim(),
       dataEmissaoNf: serviceData.dataEmissaoNf || null,

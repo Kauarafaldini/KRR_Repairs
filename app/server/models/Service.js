@@ -66,10 +66,61 @@ const serviceSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['Lançado', 'Não Lançado'],
-      default: 'Não Lançado',
+      enum: [
+        'Em Serviço',
+        'Finalizado (Aguardando Liberação)',
+        'Liberado para Faturamento',
+        'Em Faturamento / Com Contador',
+        'Nota Emitida (Aguardando Envio)',
+        'Concluído / Enviado',
+        'Lançado',
+        'Não Lançado',
+      ],
+      default: 'Em Serviço',
       index: true,
     },
+    workflowStatus: {
+      type: String,
+      enum: [
+        'em_servico',
+        'finalizado_aguardando_liberacao',
+        'liberado_faturamento',
+        'com_contador',
+        'nota_emitida',
+        'concluido_enviado',
+      ],
+      default: 'em_servico',
+      index: true,
+    },
+    liberadoPor: {
+      type: String,
+      default: '',
+    },
+    dataLiberacao: {
+      type: Date,
+      default: null,
+    },
+    enviadoResponsavelPor: {
+      type: String,
+      default: '',
+    },
+    dataEnvioResponsavel: {
+      type: Date,
+      default: null,
+    },
+    notasFiscais: [
+      {
+        id: { type: String, default: '' },
+        numeroNf: { type: String, default: '' },
+        nomeArquivo: { type: String, default: '' },
+        tipoArquivo: { type: String, default: 'application/pdf' }, // pdf, imagem, xml
+        urlArquivo: { type: String, default: '' }, // base64 data url ou storage link
+        valorNf: { type: Number, default: 0 },
+        observacao: { type: String, default: '' },
+        enviadoPor: { type: String, default: '' },
+        enviadoEm: { type: Date, default: Date.now },
+      },
+    ],
     nfEmitida: {
       type: Boolean,
       default: false,

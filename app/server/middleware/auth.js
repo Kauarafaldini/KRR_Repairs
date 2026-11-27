@@ -57,8 +57,27 @@ function requireAdmin(req, res, next) {
   return next();
 }
 
+function requireRole(allowedRoles = []) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Não autenticado.' });
+    }
+    // O admin sempre tem acesso total a tudo
+    if (req.user.role === 'admin') {
+      return next();
+    }
+    if (allowedRoles.includes(req.user.role)) {
+      return next();
+    }
+    return res.status(403).json({
+      error: `Acesso não autorizado para o cargo '${req.user.role}'. Cargos permitidos: ${allowedRoles.join(', ')}.`,
+    });
+  };
+}
+
 module.exports = {
   signToken,
   requireAuth,
   requireAdmin,
+  requireRole,
 };
