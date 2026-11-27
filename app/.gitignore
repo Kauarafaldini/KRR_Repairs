@@ -31,7 +31,14 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
+.env.*
+!.env.example
 .env*.local
+server/data/
+*.pfx
+*.p12
+*.traineddata
 
 # typescript
 *.tsbuildinfo
@@ -70,7 +77,14 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
+.env.*
+!.env.example
 .env*.local
+server/data/
+*.pfx
+*.p12
+*.traineddata
 
 # typescript
 *.tsbuildinfo

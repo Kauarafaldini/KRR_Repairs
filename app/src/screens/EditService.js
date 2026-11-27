@@ -10,94 +10,334 @@ import {
   Platform,
   ScrollView,
   Modal,
+  Image,
 } from 'react-native';
-import { updateService } from '../utils/storage';
+import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
+import { useTheme } from '../context/ThemeContext';
+import { compressImageDataUrl } from '../utils/imageCompressor';
+import { api } from '../services/api';
 
 const statusOptions = [
-  { label: 'Lançado', value: 'Lançado' },
   { label: 'Não Lançado', value: 'Não Lançado' },
+  { label: 'Lançado', value: 'Lançado' },
+];
+
+const QUICK_SERVICES = [
+  'Montagem de Cabine',
+  'Desmontagem de Cabine',
+  'Instalação de Para-brisa',
+  'Instalação de Defletor',
+  'Sistema de Cabos da Cabine',
+  'Reparo Elétrico / Painel',
+  'Alinhamento / Regulagem de Cabine',
 ];
 
 export default function EditService({ route, navigation }) {
+  const { theme } = useTheme();
+  const styles = getStyles(theme);
   const { service } = route.params;
+
+  const [ss, setSs] = useState(service.ss || service.ordem || '');
   const [chassi, setChassi] = useState(service.chassi || '');
   const [placa, setPlaca] = useState(service.placa || '');
-  const [ordem, setOrdem] = useState(service.ordem || '');
-  const [valor, setValor] = useState(service.valor ? service.valor.toString() : '');
+  const [modelo, setModelo] = useState(service.modelo || '');
+  const [cliente, setCliente] = useState(service.cliente || '');
+  const [cnpjCliente, setCnpjCliente] = useState(service.cnpjCliente || '');
+  const [descricao, setDescricao] = useState(
+    service.servicoRealizado || service.descricao || ''
+  );
+  const [valor, setValor] = useState(
+    service.valor && Number(service.valor) > 0 ? String(service.valor) : ''
+  );
   const [status, setStatus] = useState(service.status || 'Não Lançado');
+  const [fotosCaminhao, setFotosCaminhao] = useState(
+    Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao : []
+  );
+  const [photoStage, setPhotoStage] = useState('depois');
   const [showStatusPicker, setShowStatusPicker] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const notify = (title, msg) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.alert(`${title}: ${msg}`);
+    } else {
+      Alert.alert(title, msg);
+    }
+  };
+
+  const handleAddQuickServiceTag = (tag) => {
+    setDescricao((prev) => {
+      const current = String(prev || '').trim();
+      if (!current) return tag;
+      if (current.toLowerCase().includes(tag.toLowerCase())) return current;
+      return `${current}; ${tag}`;
+    });
+  };
+
+  const handleAttachTruckPhoto = async (useCamera = false, tipo = photoStage) => {
+    try {
+      const picker = useCamera ? launchCamera : launchImageLibrary;
+      const result = await picker({
+        mediaType: 'photo',
+        includeBase64: true,
+        quality: 0.82,
+      });
+      if (result?.didCancel || !result?.assets?.[0]) return;
+      const raw = result.assets[0].uri || result.assets[0].base64;
+      const compressed = await compressImageDataUrl(raw, 960, 0.72);
+      setFotosCaminhao((prev) => [
+        ...prev,
+        {
+          id: `foto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          tipo,
+          url: compressed,
+          legenda:
+            tipo === 'antes'
+              ? 'Foto do caminhão (Antes)'
+              : tipo === 'depois'
+              ? 'Serviço realizado (Depois)'
+              : 'Foto do caminhão',
+          data: new Date().toISOString(),
+        },
+      ]);
+    } catch (_err) {
+      notify('Erro', 'Não foi possível anexar a foto do caminhão.');
+    }
+  };
 
   const handleSave = async () => {
-    if (!chassi || !placa || !ordem || !valor) {
-      Alert.alert('Erro', 'Por favor, preencha todos os campos');
+    if (!chassi.trim() || !ss.trim()) {
+      notify('Erro', 'Chassi e Número SS são obrigatórios.');
       return;
     }
 
-    const updatedService = {
-      ...service,
-      chassi,
-      placa,
-      ordem,
-      valor: Number(valor) || 0,
-      status,
-    };
+    const cleanVal = String(valor || '').replace(',', '.').trim();
+    const numericVal = cleanVal ? Number(cleanVal) : 0;
 
-    const success = await updateService(updatedService);
-    if (success) {
-      Alert.alert('Sucesso', 'Serviço atualizado com sucesso!', [
-        {
-          text: 'OK',
-          onPress: () => navigation.goBack(),
-        },
-      ]);
-    } else {
-      Alert.alert('Erro', 'Não foi possível atualizar o serviço');
+    setSaving(true);
+    try {
+      await api.updateService(service.id || service._id || service.data, {
+        ss: ss.trim(),
+        ordem: ss.trim(),
+        chassi: chassi.trim(),
+        placa: placa.trim().toUpperCase(),
+        modelo: modelo.trim(),
+        cliente: cliente.trim(),
+        cnpjCliente: cnpjCliente.trim(),
+        descricao: descricao.trim(),
+        servicoRealizado: descricao.trim(),
+        valor: numericVal,
+        valorPendente: numericVal <= 0,
+        status,
+        fotosCaminhao,
+      });
+      navigation.goBack();
+    } catch (err) {
+      notify('Erro', err.message || 'Não foi possível atualizar o serviço.');
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={styles.container}
     >
-      <ScrollView contentContainerStyle={styles.scrollContainer}>
+      <ScrollView contentContainerStyle={styles.scrollContainer} keyboardShouldPersistTaps="handled">
         <View style={styles.formContainer}>
-          <Text style={styles.label}>Chassi</Text>
-          <TextInput
-            style={styles.input}
-            value={chassi}
-            onChangeText={setChassi}
-            placeholder="Digite o chassi"
-            placeholderTextColor="#999"
-          />
+          <View style={styles.row2}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>Número SS (Ordem) *</Text>
+              <TextInput
+                style={styles.input}
+                value={ss}
+                onChangeText={setSs}
+                placeholder="Ex: 3396680"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>Chassi *</Text>
+              <TextInput
+                style={styles.input}
+                value={chassi}
+                onChangeText={setChassi}
+                placeholder="Ex: 00887527"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+          </View>
 
-          <Text style={styles.label}>Placa</Text>
-          <TextInput
-            style={styles.input}
-            value={placa}
-            onChangeText={setPlaca}
-            placeholder="Digite a placa"
-            placeholderTextColor="#999"
-          />
+          <View style={styles.row2}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>Placa</Text>
+              <TextInput
+                style={styles.input}
+                value={placa}
+                onChangeText={setPlaca}
+                autoCapitalize="characters"
+                placeholder="Ex: RDZ5C77"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>Modelo do Caminhão</Text>
+              <TextInput
+                style={styles.input}
+                value={modelo}
+                onChangeText={setModelo}
+                placeholder="Ex: FH (4)"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+          </View>
 
-          <Text style={styles.label}>Ordem</Text>
-          <TextInput
-            style={styles.input}
-            value={ordem}
-            onChangeText={setOrdem}
-            placeholder="Digite a ordem"
-            placeholderTextColor="#999"
-          />
+          {/* CAMPO EM DESTAQUE: O QUE FOI FEITO NO CAMINHÃO */}
+          <View style={styles.highlightSection}>
+            <Text style={styles.highlightTitle}>🔧 O que foi feito no caminhão (Serviço Realizado)</Text>
+            <Text style={styles.highlightSub}>
+              Registre os serviços executados no caminhão (este descritivo será enviado para emissão da nota/DANFE):
+            </Text>
 
-          <Text style={styles.label}>Valor</Text>
+            <View style={styles.tagsWrap}>
+              {QUICK_SERVICES.map((tag) => (
+                <TouchableOpacity
+                  key={tag}
+                  style={styles.quickTag}
+                  onPress={() => handleAddQuickServiceTag(tag)}
+                >
+                  <Text style={styles.quickTagText}>+ {tag}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TextInput
+              style={[styles.input, { minHeight: 82, textAlignVertical: 'top', marginBottom: 0 }]}
+              value={descricao}
+              onChangeText={setDescricao}
+              multiline
+              placeholder="Descreva o que foi feito no caminhão..."
+              placeholderTextColor={theme.textMuted}
+            />
+          </View>
+
+          {/* CAMPO EM DESTAQUE: VINCULAR FOTOS DO CAMINHÃO */}
+          <View style={styles.highlightSection}>
+            <Text style={styles.highlightTitle}>🚛 Fotos Vinculadas ao Caminhão</Text>
+            <Text style={styles.highlightSub}>
+              Tire fotos na hora ou escolha arquivos do caminhão:
+            </Text>
+
+            <View style={styles.stageRow}>
+              {[
+                { key: 'depois', label: '✅ Serviço Pronto (Depois)' },
+                { key: 'antes', label: '🛠️ Antes do Serviço' },
+                { key: 'geral', label: '🚛 Foto Geral' },
+              ].map((st) => (
+                <TouchableOpacity
+                  key={st.key}
+                  style={[
+                    styles.stageChip,
+                    photoStage === st.key && {
+                      backgroundColor: theme.primary,
+                      borderColor: theme.primary,
+                    },
+                  ]}
+                  onPress={() => setPhotoStage(st.key)}
+                >
+                  <Text
+                    style={[
+                      styles.stageChipText,
+                      photoStage === st.key && { color: '#fff', fontWeight: '800' },
+                    ]}
+                  >
+                    {st.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+              <TouchableOpacity
+                style={styles.cameraTruckBtn}
+                onPress={() => handleAttachTruckPhoto(true, photoStage)}
+              >
+                <Text style={styles.cameraTruckBtnText}>📸 Tirar Foto do Caminhão</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.galleryTruckBtn}
+                onPress={() => handleAttachTruckPhoto(false, photoStage)}
+              >
+                <Text style={styles.galleryTruckBtnText}>🖼️ Anexar Foto da Galeria / PC</Text>
+              </TouchableOpacity>
+            </View>
+
+            {fotosCaminhao.length > 0 ? (
+              <View style={styles.attachedRow}>
+                {fotosCaminhao.map((p, idx) => {
+                  const pid = p.id || p._id || p.url || String(idx);
+                  return (
+                    <View key={pid} style={styles.attachedThumbWrap}>
+                      <Image source={{ uri: p.url }} style={styles.attachedThumb} />
+                      <TouchableOpacity
+                        style={styles.removeThumbBtn}
+                        onPress={() =>
+                          setFotosCaminhao((prev) =>
+                            prev.filter(
+                              (item, i) => (item.id || item._id || item.url || String(i)) !== pid
+                            )
+                          )
+                        }
+                      >
+                        <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>✕</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.attachedThumbLabel}>
+                        {String(p.tipo || 'foto').toUpperCase()}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : (
+              <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+                Nenhuma foto vinculada a este caminhão ainda.
+              </Text>
+            )}
+          </View>
+
+          <Text style={styles.label}>Valor do Serviço (R$)</Text>
           <TextInput
             style={styles.input}
             value={valor}
             onChangeText={setValor}
-            placeholder="Digite o valor"
+            placeholder="Deixe vazio caso ainda vá definir depois"
             keyboardType="numeric"
-            placeholderTextColor="#999"
+            placeholderTextColor={theme.textMuted}
           />
+
+          <View style={styles.row2}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>Cliente / Concessionária</Text>
+              <TextInput
+                style={styles.input}
+                value={cliente}
+                onChangeText={setCliente}
+                placeholder="Ex: DIOGO BRAMBILA LTDA"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>CNPJ do Cliente</Text>
+              <TextInput
+                style={styles.input}
+                value={cnpjCliente}
+                onChangeText={setCnpjCliente}
+                placeholder="Ex: 14.460.993/0002-70"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+          </View>
 
           <Text style={styles.label}>Status</Text>
           <TouchableOpacity
@@ -107,40 +347,43 @@ export default function EditService({ route, navigation }) {
             <Text style={styles.statusButtonText}>{status}</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.saveButton} onPress={handleSave}>
-            <Text style={styles.saveButtonText}>Atualizar</Text>
+          <TouchableOpacity
+            style={[styles.saveButton, saving && { opacity: 0.7 }]}
+            onPress={handleSave}
+            disabled={saving}
+          >
+            <Text style={styles.saveButtonText}>
+              {saving ? 'Atualizando...' : 'Salvar Alterações'}
+            </Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
 
       <Modal
         visible={showStatusPicker}
-        transparent={true}
-        animationType="slide"
+        transparent
+        animationType="fade"
         onRequestClose={() => setShowStatusPicker(false)}
       >
-        <View style={styles.modalContainer}>
+        <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Selecione o Status</Text>
-            {statusOptions.map((option) => (
+            {statusOptions.map((opt) => (
               <TouchableOpacity
-                key={option.value}
-                style={[
-                  styles.statusOption,
-                  status === option.value && styles.selectedStatus,
-                ]}
+                key={opt.value}
+                style={[styles.statusOption, status === opt.value && styles.selectedStatus]}
                 onPress={() => {
-                  setStatus(option.value);
+                  setStatus(opt.value);
                   setShowStatusPicker(false);
                 }}
               >
                 <Text
                   style={[
                     styles.statusOptionText,
-                    status === option.value && styles.selectedStatusText,
+                    status === opt.value && { color: '#fff', fontWeight: '700' },
                   ]}
                 >
-                  {option.label}
+                  {opt.label}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -148,7 +391,7 @@ export default function EditService({ route, navigation }) {
               style={styles.closeButton}
               onPress={() => setShowStatusPicker(false)}
             >
-              <Text style={styles.closeButtonText}>Fechar</Text>
+              <Text style={styles.closeButtonText}>Cancelar</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -157,104 +400,241 @@ export default function EditService({ route, navigation }) {
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f5f5f5',
-    padding: 16,
-  },
-  scrollContainer: {
-    flexGrow: 1,
-  },
-  formContainer: {
-    backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 8,
-    elevation: 2,
-  },
-  label: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  input: {
-    backgroundColor: '#fff',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 12,
-    fontSize: 16,
-    borderWidth: 1,
-    borderColor: '#ddd',
-  },
-  statusButton: {
-    backgroundColor: '#fff',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#ddd',
-  },
-  statusButtonText: {
-    fontSize: 16,
-    color: '#333',
-  },
-  saveButton: {
-    backgroundColor: '#f4511e',
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  saveButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  modalContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-  },
-  modalContent: {
-    backgroundColor: '#fff',
-    borderRadius: 8,
-    padding: 16,
-    width: '80%%',
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 16,
-    textAlign: 'center',
-  },
-  statusOption: {
-    padding: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#ddd',
-  },
-  selectedStatus: {
-    backgroundColor: '#f4511e',
-  },
-  statusOptionText: {
-    fontSize: 16,
-    color: '#333',
-  },
-  selectedStatusText: {
-    color: '#fff',
-  },
-  closeButton: {
-    backgroundColor: '#f4511e',
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  closeButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-});
+function getStyles(theme) {
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: theme.bg,
+    },
+    scrollContainer: {
+      padding: 16,
+      maxWidth: 780,
+      width: '100%',
+      alignSelf: 'center',
+      paddingBottom: 40,
+    },
+    formContainer: {
+      backgroundColor: theme.card,
+      padding: 18,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    row2: {
+      flexDirection: 'row',
+      gap: 12,
+      flexWrap: 'wrap',
+    },
+    label: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: theme.textSecondary,
+      marginBottom: 6,
+    },
+    input: {
+      backgroundColor: theme.inputBg,
+      color: theme.text,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      borderRadius: 10,
+      marginBottom: 14,
+      fontSize: 15,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    highlightSection: {
+      backgroundColor: theme.cardAlt,
+      borderRadius: 14,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      marginBottom: 16,
+      gap: 10,
+    },
+    highlightTitle: {
+      fontSize: 15,
+      fontWeight: '800',
+      color: theme.text,
+    },
+    highlightSub: {
+      fontSize: 12,
+      color: theme.textSecondary,
+      lineHeight: 17,
+    },
+    tagsWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    quickTag: {
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 8,
+    },
+    quickTagText: {
+      color: theme.primary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    stageRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    stageChip: {
+      backgroundColor: theme.card,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 8,
+    },
+    stageChipText: {
+      color: theme.text,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    cameraTruckBtn: {
+      backgroundColor: theme.primary,
+      paddingVertical: 11,
+      paddingHorizontal: 15,
+      borderRadius: 10,
+    },
+    cameraTruckBtnText: {
+      color: '#fff',
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    galleryTruckBtn: {
+      backgroundColor: theme.card,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      paddingVertical: 11,
+      paddingHorizontal: 15,
+      borderRadius: 10,
+    },
+    galleryTruckBtnText: {
+      color: theme.primary,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    attachedRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 10,
+      marginTop: 4,
+    },
+    attachedThumbWrap: {
+      width: 74,
+      height: 74,
+      borderRadius: 10,
+      overflow: 'hidden',
+      position: 'relative',
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+    },
+    attachedThumb: {
+      width: '100%',
+      height: '100%',
+    },
+    removeThumbBtn: {
+      position: 'absolute',
+      top: 3,
+      right: 3,
+      backgroundColor: 'rgba(220,38,38,0.92)',
+      width: 20,
+      height: 20,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    attachedThumbLabel: {
+      position: 'absolute',
+      bottom: 0,
+      left: 0,
+      right: 0,
+      backgroundColor: 'rgba(0,0,0,0.75)',
+      color: '#fff',
+      fontSize: 9,
+      fontWeight: '800',
+      textAlign: 'center',
+      paddingVertical: 1,
+    },
+    statusButton: {
+      backgroundColor: theme.inputBg,
+      padding: 12,
+      borderRadius: 10,
+      marginBottom: 14,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    statusButtonText: {
+      fontSize: 15,
+      color: theme.text,
+      fontWeight: '600',
+    },
+    saveButton: {
+      backgroundColor: theme.primary,
+      paddingVertical: 14,
+      borderRadius: 12,
+      alignItems: 'center',
+      marginTop: 8,
+    },
+    saveButtonText: {
+      color: '#fff',
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    modalOverlay: {
+      flex: 1,
+      justifyContent: 'center',
+      alignItems: 'center',
+      backgroundColor: theme.modalOverlay,
+      padding: 20,
+    },
+    modalContent: {
+      backgroundColor: theme.card,
+      borderRadius: 16,
+      padding: 20,
+      width: '100%',
+      maxWidth: 380,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    modalTitle: {
+      fontSize: 18,
+      fontWeight: '800',
+      color: theme.text,
+      marginBottom: 14,
+      textAlign: 'center',
+    },
+    statusOption: {
+      padding: 13,
+      borderRadius: 10,
+      marginBottom: 6,
+      backgroundColor: theme.cardAlt,
+    },
+    selectedStatus: {
+      backgroundColor: theme.primary,
+    },
+    statusOptionText: {
+      fontSize: 15,
+      color: theme.text,
+    },
+    closeButton: {
+      backgroundColor: theme.dangerSoft,
+      padding: 12,
+      borderRadius: 10,
+      alignItems: 'center',
+      marginTop: 10,
+    },
+    closeButtonText: {
+      color: theme.danger,
+      fontSize: 14,
+      fontWeight: '700',
+    },
+  });
+}

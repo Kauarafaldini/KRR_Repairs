@@ -8,29 +8,25 @@ Aplicativo mobile para gerenciamento de serviços de reparação automotiva.
 - Listagem de serviços agrupados por mês
 - Adição de novos serviços
 - Edição de status dos serviços
-- Geração de relatórios mensais
-- Armazenamento local dos dados
+- Geração de relatórios mensais (com suporte a download direto na Web e compartilhamento nativo no celular)
+- Armazenamento local dos dados (`AsyncStorage` / `localStorage` na Web)
 
-## Requisitos
+## Como Executar
 
-- Node.js (versão 18 ou superior)
-- npm ou yarn
-- Android Studio e SDK Android configurado
-
-## Instalação e Execução
-
-1. Instale as dependências:
+### 🌐 1. Modo Web (Navegador)
+Para visualizar e testar rapidamente as telas e funcionalidades no navegador:
 ```bash
-npm install
+npm run web
 ```
+Acesse [http://localhost:3000](http://localhost:3000) no seu navegador.
 
-2. Inicie o servidor Metro:
+### 🤖 2. Modo Nativo Android
+Para rodar no celular ou emulador Android:
 ```bash
+# Terminal 1: Iniciar o Metro
 npm start
-```
 
-3. Em outro terminal, execute no Android:
-```bash
+# Terminal 2: Compilar e instalar no dispositivo Android
 npm run android
 ```
 
@@ -40,27 +36,33 @@ npm run android
 app/
 ├── android/          # Projeto nativo Android
 ├── assets/           # Ícones e splash screen
+├── public/           # Template HTML para execução Web
+│   └── index.html
 ├── src/
 │   ├── screens/
 │   │   ├── Dashboard.js
 │   │   ├── AddService.js
 │   │   └── EditService.js
+│   ├── shims/        # Mocks para compatibilidade de módulos nativos na Web
+│   │   ├── react-native-fs.js
+│   │   └── react-native-share.js
 │   └── utils/
 │       └── storage.js
 ├── App.js            # Navegação e rotas principais
 ├── app.json          # Configurações do app
-├── babel.config.js   # Configuração do Babel
-├── index.js          # Ponto de entrada
+├── babel.config.js   # Configuração do Babel para React Native
+├── index.js          # Ponto de entrada nativo (Android/iOS)
+├── index.web.js      # Ponto de entrada Web
 ├── metro.config.js   # Configuração do Metro Bundler
-└── package.json
+├── package.json      # Dependências e scripts
+└── webpack.config.js # Configuração do Webpack para modo Web
 ```
 
 ## Tecnologias Utilizadas
 
 - React (18.2.0)
 - React Native (0.73.6)
+- React Native for Web (0.19.10)
+- Webpack (5.x) & Babel
 - AsyncStorage (@react-native-async-storage/async-storage)
 - React Navigation v6 (@react-navigation/native-stack)
-- react-native-fs
-- react-native-share
-- react-native-vector-icons

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,11 +8,27 @@ import {
   Alert,
   Modal,
   ScrollView,
+  TextInput,
+  Platform,
+  ActivityIndicator,
+  Image,
 } from 'react-native';
-import RNFS from 'react-native-fs';
-import Share from 'react-native-share';
-import { getServices, updateServiceStatus, getServicesByMonth, calculateTotalValue, deleteService } from '../utils/storage';
+import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { useFocusEffect } from '@react-navigation/native';
+import { useTheme } from '../context/ThemeContext';
+import { api } from '../services/api';
+import { compressImageDataUrl } from '../utils/imageCompressor';
+import AnalyticsCharts from '../components/AnalyticsCharts';
+import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
+
+const QUICK_SERVICES = [
+  'Montagem de Cabine',
+  'Desmontagem de Cabine',
+  'Instalação de Para-brisa',
+  'Instalação de Defletor',
+  'Sistema de Cabos da Cabine',
+  'Reparo Elétrico / Painel',
+];
 
 const months = [
   { label: 'Janeiro', value: 0 },
@@ -29,408 +45,1624 @@ const months = [
   { label: 'Dezembro', value: 11 },
 ];
 
-export default function Dashboard({ navigation }) {
+function formatBRL(val) {
+  return Number(val || 0).toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinancial }) {
+  const { theme } = useTheme();
+  const styles = getStyles(theme);
+
   const [services, setServices] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
+  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [searchQuery, setSearchQuery] = useState('');
+  const [onlyPendingValue, setOnlyPendingValue] = useState(false);
+  const [showCharts, setShowCharts] = useState(true);
   const [showMonthPicker, setShowMonthPicker] = useState(false);
 
-  const loadServices = async () => {
-    const allServices = await getServices();
-    setServices(allServices);
+  // Scanner OCR states
+  const [scanning, setScanning] = useState(false);
+  const [scanModal, setScanModal] = useState(null);
+
+  // Quick Value & Work Done Modal states
+  const [valueModalService, setValueModalService] = useState(null);
+  const [quickValueInput, setQuickValueInput] = useState('');
+  const [quickWorkInput, setQuickWorkInput] = useState('');
+  const [savingQuickValue, setSavingQuickValue] = useState(false);
+
+  // Modal de Fotos do Caminhão (Antes / Depois)
+  const [photoModalService, setPhotoModalService] = useState(null);
+
+  const notify = (title, msg) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.alert(`${title}: ${msg}`);
+    } else {
+      Alert.alert(title, msg);
+    }
   };
+
+  const loadServices = useCallback(async () => {
+    try {
+      setLoading(true);
+      const list = await api.listServices();
+      setServices(list);
+    } catch (err) {
+      notify('Erro', err.message || 'Erro ao carregar serviços.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useFocusEffect(
-    React.useCallback(() => {
+    useCallback(() => {
       loadServices();
-    }, [])
+    }, [loadServices])
   );
 
-  const handleStatusEdit = async (service, currentStatus) => {
-    const newStatus = currentStatus === 'Lançado' ? 'Não Lançado' : 'Lançado';
-    const success = await updateServiceStatus(service.data, newStatus);
-    if (success) {
-      loadServices();
-    }
-  };
-
-  const generateReport = async () => {
-    const monthServices = getServicesByMonth(services, selectedMonth);
-    const totalValue = calculateTotalValue(monthServices);
-    
-    let reportContent = `Relatório de Serviços - ${months[selectedMonth]?.label}\n\n`;
-    reportContent += `Total de Serviços: ${monthServices.length}\n`;
-    reportContent += `Valor Total: R$ ${totalValue.toFixed(2)}\n\n`;
-    reportContent += 'Detalhes dos Serviços:\n\n';
-
-    monthServices.forEach((service, index) => {
-      reportContent += `Serviço ${index + 1}:\n`;
-      reportContent += `Chassi: ${service.chassi}\n`;
-      reportContent += `Placa: ${service.placa}\n`;
-      reportContent += `Ordem: ${service.ordem}\n`;
-      reportContent += `Valor: R$ ${Number(service.valor).toFixed(2)}\n`;
-      reportContent += `Status: ${service.status}\n\n`;
-    });
-
-    const filePath = `${RNFS.DocumentDirectoryPath}/relatorio_${months[selectedMonth]?.label}.txt`;
-    
+  const handleScanPhoto = async (useCamera = false) => {
     try {
-      await RNFS.writeFile(filePath, reportContent, 'utf8');
-      await Share.open({
-        url: `file://${filePath}`,
-        type: 'text/plain',
-        title: `Relatório ${months[selectedMonth]?.label}`
+      const picker = useCamera ? launchCamera : launchImageLibrary;
+      const picked = await picker({
+        mediaType: 'photo',
+        includeBase64: true,
+        quality: 0.9,
       });
-    } catch (error) {
-      Alert.alert('Erro', 'Não foi possível gerar o relatório');
+
+      if (picked?.didCancel || !picked?.assets?.[0]) return;
+      const asset = picked.assets[0];
+      const base64Data = asset.base64 || asset.uri;
+      if (!base64Data) return;
+
+      setScanning(true);
+      const extracted = await api.scanServiceOrderPhoto(base64Data);
+
+      if (extracted.chassi && extracted.ss) {
+        const created = await api.createService({
+          ss: extracted.ss,
+          ordem: extracted.ss,
+          chassi: extracted.chassi,
+          placa: extracted.placa || '',
+          modelo: extracted.modelo || '',
+          vin: extracted.vin || '',
+          cliente: extracted.cliente || '',
+          cnpjCliente: extracted.cnpjCliente || '',
+          descricao: extracted.descricao || '',
+          valor: 0,
+          valorPendente: true,
+          status: 'Não Lançado',
+          origemCadastro: 'foto_ocr',
+          fotoPreview: extracted.fotoPreview || '',
+          fotosCaminhao: [],
+        });
+
+        await loadServices();
+        const createdDate = new Date(created.data || Date.now());
+        setSelectedMonth(createdDate.getMonth());
+        setSelectedYear(createdDate.getFullYear());
+
+        setScanModal({
+          createdId: created.id || created._id,
+          autoSaved: true,
+          ss: created.ss,
+          chassi: created.chassi,
+          placa: created.placa || '',
+          modelo: created.modelo || '',
+          cliente: created.cliente || '',
+          cnpjCliente: created.cnpjCliente || '',
+          descricao: created.servicoRealizado || created.descricao || '',
+          fotosCaminhao: [],
+          valor: '',
+          fotoPreview: extracted.fotoPreview || '',
+        });
+      } else {
+        setScanModal({
+          createdId: null,
+          autoSaved: false,
+          ss: extracted.ss || '',
+          chassi: extracted.chassi || '',
+          placa: extracted.placa || '',
+          modelo: extracted.modelo || '',
+          cliente: extracted.cliente || '',
+          cnpjCliente: extracted.cnpjCliente || '',
+          descricao: extracted.descricao || '',
+          fotosCaminhao: [],
+          valor: '',
+          fotoPreview: extracted.fotoPreview || '',
+        });
+      }
+    } catch (err) {
+      notify('Erro ao ler foto', err.message || 'Não foi possível processar a imagem da SS.');
+    } finally {
+      setScanning(false);
     }
   };
 
-  const handleDeleteService = async (service) => {
-    Alert.alert(
-      'Confirmar exclusão',
-      'Tem certeza que deseja excluir este serviço?',
-      [
+  const handleAttachPhotoToScanModal = async (useCamera = false) => {
+    try {
+      const picker = useCamera ? launchCamera : launchImageLibrary;
+      const result = await picker({
+        mediaType: 'photo',
+        includeBase64: true,
+        quality: 0.82,
+      });
+      if (result?.didCancel || !result?.assets?.[0]) return;
+      const raw = result.assets[0].uri || result.assets[0].base64;
+      const compressed = await compressImageDataUrl(raw, 960, 0.72);
+      setScanModal((prev) => ({
+        ...prev,
+        fotosCaminhao: [
+          ...(Array.isArray(prev?.fotosCaminhao) ? prev.fotosCaminhao : []),
+          {
+            id: `foto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            tipo: 'depois',
+            url: compressed,
+            legenda: 'Foto do caminhão',
+            data: new Date().toISOString(),
+          },
+        ],
+      }));
+    } catch (_err) {
+      notify('Erro', 'Não foi possível anexar a foto do caminhão.');
+    }
+  };
+
+  const handleConfirmScanModal = async () => {
+    if (!scanModal) return;
+    if (!scanModal.chassi.trim() || !scanModal.ss.trim()) {
+      notify('Atenção', 'Preencha o Chassi e o Número da SS.');
+      return;
+    }
+
+    const cleanVal = String(scanModal.valor || '').replace(',', '.').trim();
+    const numericVal = cleanVal ? Number(cleanVal) : 0;
+    const workText = String(scanModal.descricao || '').trim();
+    const attachedPhotos = Array.isArray(scanModal.fotosCaminhao) ? scanModal.fotosCaminhao : [];
+
+    try {
+      if (scanModal.createdId) {
+        await api.updateService(scanModal.createdId, {
+          ss: scanModal.ss.trim(),
+          ordem: scanModal.ss.trim(),
+          chassi: scanModal.chassi.trim(),
+          placa: scanModal.placa.trim().toUpperCase(),
+          modelo: scanModal.modelo.trim(),
+          cliente: scanModal.cliente.trim(),
+          cnpjCliente: scanModal.cnpjCliente.trim(),
+          descricao: workText,
+          servicoRealizado: workText,
+          fotosCaminhao: attachedPhotos,
+          valor: numericVal,
+          valorPendente: numericVal <= 0,
+        });
+      } else {
+        await api.createService({
+          ss: scanModal.ss.trim(),
+          ordem: scanModal.ss.trim(),
+          chassi: scanModal.chassi.trim(),
+          placa: scanModal.placa.trim().toUpperCase(),
+          modelo: scanModal.modelo.trim(),
+          cliente: scanModal.cliente.trim(),
+          cnpjCliente: scanModal.cnpjCliente.trim(),
+          descricao: workText,
+          servicoRealizado: workText,
+          fotosCaminhao: attachedPhotos,
+          valor: numericVal,
+          valorPendente: numericVal <= 0,
+          status: 'Não Lançado',
+          origemCadastro: 'foto_ocr',
+          fotoPreview: scanModal.fotoPreview || '',
+        });
+      }
+      setScanModal(null);
+      loadServices();
+    } catch (err) {
+      notify('Erro', err.message || 'Não foi possível salvar os ajustes.');
+    }
+  };
+
+  const handleSaveQuickValue = async () => {
+    if (!valueModalService) return;
+    const clean = String(quickValueInput || '').replace(',', '.').trim();
+    const num = clean ? Number(clean) : 0;
+    if (clean && (Number.isNaN(num) || num < 0)) {
+      notify('Valor inválido', 'Digite um valor numérico válido.');
+      return;
+    }
+
+    setSavingQuickValue(true);
+    try {
+      const workDone = String(quickWorkInput || '').trim();
+      await api.updateService(
+        valueModalService.id || valueModalService._id || valueModalService.data,
         {
-          text: 'Cancelar',
-          style: 'cancel'
-        },
-        {
-          text: 'Excluir',
-          style: 'destructive',
-          onPress: async () => {
-            const success = await deleteService(service.data);
-            if (success) {
-              const updatedServices = await getServices();
-              setServices(updatedServices);
-            }
-          }
+          valor: num,
+          valorPendente: num <= 0,
+          descricao: workDone,
+          servicoRealizado: workDone,
         }
-      ]
+      );
+      setValueModalService(null);
+      setQuickValueInput('');
+      setQuickWorkInput('');
+      loadServices();
+    } catch (err) {
+      notify('Erro', err.message || 'Falha ao salvar informações.');
+    } finally {
+      setSavingQuickValue(false);
+    }
+  };
+
+  const handleToggleStatus = async (item) => {
+    const nextStatus = item.status === 'Lançado' ? 'Não Lançado' : 'Lançado';
+    try {
+      await api.updateService(item.id || item._id || item.data, { status: nextStatus });
+      loadServices();
+    } catch (err) {
+      notify('Erro', err.message);
+    }
+  };
+
+  const handleDeleteService = (service) => {
+    const runDelete = async () => {
+      try {
+        await api.deleteService(service.id || service._id || service.data);
+        loadServices();
+      } catch (err) {
+        notify('Erro', err.message || 'Erro ao excluir.');
+      }
+    };
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(`Deseja realmente excluir a SS ${service.ss || service.ordem}?`)) {
+        runDelete();
+      }
+      return;
+    }
+
+    Alert.alert('Confirmar exclusão', 'Deseja excluir este serviço?', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Excluir', style: 'destructive', onPress: runDelete },
+    ]);
+  };
+
+  // Serviços do mês selecionado
+  const monthServices = services.filter((s) => {
+    const d = new Date(s.data);
+    return d.getMonth() === selectedMonth && d.getFullYear() === selectedYear;
+  });
+
+  // Alertas globais / mensais
+  const pendingValueMonth = monthServices.filter(
+    (s) => s.valorPendente || Number(s.valor || 0) <= 0
+  );
+  const pendingDanfeMonth = monthServices.filter(
+    (s) => !s.nfEmitida && !s.valorPendente && Number(s.valor || 0) > 0
+  );
+  const pendingDanfeSum = pendingDanfeMonth.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);
+
+  const filteredServices = monthServices.filter((s) => {
+    if (onlyPendingValue && !(s.valorPendente || Number(s.valor || 0) <= 0)) {
+      return false;
+    }
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase().trim();
+    return (
+      String(s.ss || s.ordem || '').toLowerCase().includes(q) ||
+      String(s.chassi || '').toLowerCase().includes(q) ||
+      String(s.placa || '').toLowerCase().includes(q) ||
+      String(s.cliente || '').toLowerCase().includes(q)
+    );
+  });
+
+  const totalValue = monthServices.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);
+
+  const renderServiceItem = ({ item }) => {
+    const isPendingVal = item.valorPendente || Number(item.valor || 0) <= 0;
+    const isLaunched = item.status === 'Lançado';
+    const truckPhotos = Array.isArray(item.fotosCaminhao) ? item.fotosCaminhao : [];
+    const totalPhotoCount = truckPhotos.length + (item.fotoPreview ? 1 : 0);
+
+    // Conta quantas passagens esse chassi tem no histórico total
+    const chassiPasses = services.filter(
+      (s) =>
+        s.chassi &&
+        item.chassi &&
+        String(s.chassi).toUpperCase().trim() === String(item.chassi).toUpperCase().trim()
+    ).length;
+
+    return (
+      <View style={[styles.serviceCard, isPendingVal && { borderColor: theme.warning }]}>
+        <View style={styles.serviceTopRow}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <View style={styles.ssPill}>
+              <Text style={styles.ssPillText}>SS #{item.ss || item.ordem}</Text>
+            </View>
+            {item.modelo ? <Text style={styles.modelTag}>{item.modelo}</Text> : null}
+            {item.origemCadastro === 'foto_ocr' ? (
+              <Text style={styles.photoTag}>📷 Via Foto SS</Text>
+            ) : null}
+            {chassiPasses > 1 ? (
+              <TouchableOpacity
+                style={styles.recurringTag}
+                onPress={() => onOpenTruckHistory && onOpenTruckHistory(item.chassi)}
+              >
+                <Text style={styles.recurringTagText}>🔄 {chassiPasses}ª passagem</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+            {item.nfEmitida ? (
+              <View style={[styles.badge, { backgroundColor: theme.primarySoft }]}>
+                <Text style={[styles.badgeText, { color: theme.primary }]}>
+                  🧾 NF {item.numeroNf ? `#${item.numeroNf}` : 'Emitida'}
+                </Text>
+              </View>
+            ) : null}
+            <TouchableOpacity
+              onPress={() => handleToggleStatus(item)}
+              style={[
+                styles.badge,
+                { backgroundColor: isLaunched ? theme.successSoft : theme.cardAlt },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.badgeText,
+                  { color: isLaunched ? theme.success : theme.textSecondary },
+                ]}
+              >
+                {item.status || 'Não Lançado'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={styles.detailsGrid}>
+          <TouchableOpacity
+            style={styles.detailBox}
+            onPress={() => onOpenTruckHistory && onOpenTruckHistory(item.chassi)}
+          >
+            <Text style={styles.detailLabel}>Chassi (Ver Prontuário)</Text>
+            <Text style={[styles.detailValue, { color: theme.primary }]}>
+              {item.chassi} ↗
+            </Text>
+          </TouchableOpacity>
+          <View style={styles.detailBox}>
+            <Text style={styles.detailLabel}>Placa</Text>
+            <Text style={styles.detailValue}>{item.placa || '—'}</Text>
+          </View>
+          <View style={styles.detailBox}>
+            <Text style={styles.detailLabel}>Data</Text>
+            <Text style={styles.detailValue}>
+              {new Date(item.data).toLocaleDateString('pt-BR')}
+            </Text>
+          </View>
+          <View style={styles.detailBox}>
+            <Text style={styles.detailLabel}>Valor</Text>
+            {isPendingVal ? (
+              <Text style={[styles.detailValue, { color: theme.warning }]}>⏳ A definir</Text>
+            ) : (
+              <Text style={[styles.detailValue, { color: theme.success }]}>
+                R$ {formatBRL(item.valor)}
+              </Text>
+            )}
+          </View>
+        </View>
+
+        {item.cliente ? (
+          <Text style={styles.clientLine} numberOfLines={1}>
+            🏢 {item.cliente} {item.cnpjCliente ? `(${item.cnpjCliente})` : ''}
+          </Text>
+        ) : null}
+
+        {/* Campo exibindo O QUE FOI FEITO NO CAMINHÃO */}
+        {item.servicoRealizado || item.descricao ? (
+          <TouchableOpacity
+            style={styles.workDoneBox}
+            onPress={() => {
+              setValueModalService(item);
+              setQuickValueInput(item.valor && Number(item.valor) > 0 ? String(item.valor) : '');
+              setQuickWorkInput(item.servicoRealizado || item.descricao || '');
+            }}
+          >
+            <Text style={styles.workDoneLabel}>🔧 O que foi feito no caminhão (toque p/ editar):</Text>
+            <Text style={styles.workDoneText}>{item.servicoRealizado || item.descricao}</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.addWorkDoneBtn}
+            onPress={() => {
+              setValueModalService(item);
+              setQuickValueInput(item.valor && Number(item.valor) > 0 ? String(item.valor) : '');
+              setQuickWorkInput('');
+            }}
+          >
+            <Text style={styles.addWorkDoneBtnText}>
+              🔧 + Adicionar o que foi feito no caminhão
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Miniaturas Antes e Depois se houver */}
+        {truckPhotos.length > 0 ? (
+          <View style={styles.thumbStrip}>
+            {truckPhotos.map((p, idx) => (
+              <TouchableOpacity
+                key={p.id || idx}
+                style={styles.thumbItem}
+                onPress={() => setPhotoModalService(item)}
+              >
+                <Image source={{ uri: p.url }} style={styles.thumbImg} />
+                <View
+                  style={[
+                    styles.thumbLabelBox,
+                    {
+                      backgroundColor:
+                        p.tipo === 'antes'
+                          ? 'rgba(217, 119, 6, 0.88)'
+                          : p.tipo === 'depois'
+                          ? 'rgba(5, 150, 105, 0.88)'
+                          : 'rgba(31, 99, 240, 0.88)',
+                    },
+                  ]}
+                >
+                  <Text style={styles.thumbLabelText}>
+                    {p.tipo === 'antes' ? 'ANTES' : p.tipo === 'depois' ? 'DEPOIS' : 'GERAL'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={styles.cardActions}>
+          {isPendingVal ? (
+            <TouchableOpacity
+              style={styles.defineValueBtn}
+              onPress={() => {
+                setValueModalService(item);
+                setQuickValueInput('');
+                setQuickWorkInput(item.servicoRealizado || item.descricao || '');
+              }}
+            >
+              <Text style={styles.defineValueBtnText}>💰 Definir Valor / Serviço</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          <TouchableOpacity
+            style={styles.photosBtn}
+            onPress={() => setPhotoModalService(item)}
+          >
+            <Text style={styles.photosBtnText}>
+              📸 Vincular Fotos do Caminhão ({totalPhotoCount})
+            </Text>
+          </TouchableOpacity>
+
+          {onOpenTruckHistory ? (
+            <TouchableOpacity
+              style={styles.historyBtn}
+              onPress={() => onOpenTruckHistory(item.chassi)}
+            >
+              <Text style={styles.historyBtnText}>🚛 Prontuário</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          <TouchableOpacity
+            style={styles.editBtn}
+            onPress={() => navigation.navigate('EditService', { service: item })}
+          >
+            <Text style={styles.editBtnText}>Editar</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.deleteBtn}
+            onPress={() => handleDeleteService(item)}
+          >
+            <Text style={styles.deleteBtnText}>Excluir</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
     );
   };
 
-  const renderServiceItem = ({ item }) => (
-    <View style={styles.serviceItem}>
-      <View style={styles.serviceInfo}>
-        <Text style={styles.serviceText}>Chassi: {item.chassi}</Text>
-        <Text style={styles.serviceText}>Placa: {item.placa}</Text>
-        <Text style={styles.serviceText}>Ordem: {item.ordem}</Text>
-        <Text style={styles.serviceText}>Valor: R$ {Number(item.valor).toFixed(2)}</Text>
-        <Text style={styles.serviceText}>Status: {item.status}</Text>
+  const listHeader = (
+    <View>
+      {/* ALERTAS INTELIGENTES: Serviços Sem Valor e Notas Pendentes */}
+      {pendingValueMonth.length > 0 || pendingDanfeMonth.length > 0 ? (
+        <View style={styles.alertsStack}>
+          {pendingValueMonth.length > 0 ? (
+            <View style={[styles.alertBanner, styles.alertWarning]}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.alertTitle, { color: theme.warning }]}>
+                  ⚠️ {pendingValueMonth.length}{' '}
+                  {pendingValueMonth.length === 1
+                    ? 'serviço aguardando definição de valor'
+                    : 'serviços aguardando definição de valor'}
+                </Text>
+                <Text style={styles.alertSub}>
+                  Defina os valores pendentes para que entrem no faturamento e na emissão da DANFE.
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[
+                  styles.alertActionBtn,
+                  {
+                    backgroundColor: onlyPendingValue ? theme.warning : theme.card,
+                    borderColor: theme.warning,
+                  },
+                ]}
+                onPress={() => setOnlyPendingValue((p) => !p)}
+              >
+                <Text
+                  style={{
+                    color: onlyPendingValue ? '#000' : theme.warning,
+                    fontWeight: '800',
+                    fontSize: 12,
+                  }}
+                >
+                  {onlyPendingValue ? 'Mostrar Todos' : 'Filtrar Sem Valor'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {pendingDanfeMonth.length > 0 ? (
+            <View style={[styles.alertBanner, styles.alertInfo]}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.alertTitle, { color: theme.primary }]}>
+                  🧾 {pendingDanfeMonth.length}{' '}
+                  {pendingDanfeMonth.length === 1
+                    ? 'serviço pronto aguardando emissão de DANFE'
+                    : 'serviços prontos aguardando emissão de DANFE'}{' '}
+                  (R$ {formatBRL(pendingDanfeSum)})
+                </Text>
+                <Text style={styles.alertSub}>
+                  Estes serviços já possuem valor definido e estão prontos para o contador emitir a Nota Fiscal.
+                </Text>
+              </View>
+              {onOpenFinancial ? (
+                <TouchableOpacity
+                  style={[
+                    styles.alertActionBtn,
+                    { backgroundColor: theme.primary, borderColor: theme.primary },
+                  ]}
+                  onPress={onOpenFinancial}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    Abrir Financeiro →
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Barra rápida de adição por foto da SS ou manual */}
+      <View style={styles.quickActionCard}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.quickActionTitle}>Adicionar Ordem de Serviço (SS)</Text>
+          <Text style={styles.quickActionSub}>
+            Tire foto da folha SS para cadastrar Chassi e SS na hora e definir o valor depois.
+          </Text>
+        </View>
+        <View style={styles.quickButtonsWrap}>
+          <TouchableOpacity
+            style={styles.cameraBtn}
+            onPress={() => handleScanPhoto(true)}
+            disabled={scanning}
+          >
+            <Text style={styles.cameraBtnText}>
+              {scanning ? 'Processando...' : '📸 Câmera SS'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.uploadPhotoBtn}
+            onPress={() => handleScanPhoto(false)}
+            disabled={scanning}
+          >
+            <Text style={styles.uploadPhotoBtnText}>🖼️ Enviar Foto SS</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.manualBtn}
+            onPress={() => navigation.navigate('AddService')}
+          >
+            <Text style={styles.manualBtnText}>+ Manual</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.toggleChartsBtn}
+            onPress={() => setShowCharts((c) => !c)}
+          >
+            <Text style={styles.toggleChartsBtnText}>
+              {showCharts ? '📊 Ocultar Gráficos' : '📊 Ver Gráficos'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
-      <View style={styles.buttonContainer}>
-        <TouchableOpacity
-          onPress={() => navigation.navigate('EditService', { service: item })}
-          style={styles.editButton}
-        >
-          <Text style={styles.editButtonText}>Editar</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={() => handleDeleteService(item)}
-          style={styles.deleteButton}
-        >
-          <Text style={styles.deleteButtonText}>Excluir</Text>
-        </TouchableOpacity>
+
+      {scanning ? (
+        <View style={styles.scanningBanner}>
+          <ActivityIndicator color={theme.primary} />
+          <Text style={styles.scanningBannerText}>
+            Lendo foto da Solicitação de Serviço (identificando Chassi no topo e Número SS)...
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Gráficos de Indicadores Rápidos */}
+      {showCharts ? (
+        <AnalyticsCharts
+          services={services}
+          selectedMonth={selectedMonth}
+          selectedYear={selectedYear}
+        />
+      ) : null}
+
+      {/* Resumo e Filtros */}
+      <View style={styles.filterBar}>
+        <View style={styles.kpiGroup}>
+          <View style={styles.kpiItem}>
+            <Text style={styles.kpiLabel}>Total do Mês</Text>
+            <Text style={[styles.kpiValue, { color: theme.success }]}>
+              R$ {formatBRL(totalValue)}
+            </Text>
+          </View>
+          <View style={styles.kpiItem}>
+            <Text style={styles.kpiLabel}>Serviços no Mês</Text>
+            <Text style={styles.kpiValue}>{monthServices.length}</Text>
+          </View>
+          {pendingValueMonth.length > 0 ? (
+            <View style={styles.kpiItem}>
+              <Text style={styles.kpiLabel}>Sem Valor</Text>
+              <Text style={[styles.kpiValue, { color: theme.warning }]}>
+                {pendingValueMonth.length} pend.
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        <View style={styles.searchAndMonthRow}>
+          <TextInput
+            style={styles.searchInput}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Buscar por SS, Chassi, Placa ou Cliente..."
+            placeholderTextColor={theme.textMuted}
+          />
+          <TouchableOpacity
+            style={styles.monthSelectorBtn}
+            onPress={() => setShowMonthPicker(true)}
+          >
+            <Text style={styles.monthSelectorText}>
+              📅 {months[selectedMonth]?.label} / {selectedYear}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </View>
   );
 
-  const filteredServices = getServicesByMonth(services, selectedMonth);
-  const totalValue = calculateTotalValue(filteredServices);
-
-  const handleMonthButtonPress = () => {
-    setShowMonthPicker(true);
-  };
-
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        {/* Título "Serviços Registrados" removido */}
-      </View>
+      <FlatList
+        data={loading ? [] : filteredServices}
+        renderItem={renderServiceItem}
+        keyExtractor={(item, idx) => String(item.id || item._id || idx)}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={
+          loading ? (
+            <View style={styles.emptyBox}>
+              <ActivityIndicator color={theme.primary} size="large" />
+            </View>
+          ) : (
+            <View style={styles.emptyBox}>
+              <Text style={styles.emptyTitle}>Nenhum serviço encontrado</Text>
+              <Text style={styles.emptySub}>
+                {onlyPendingValue
+                  ? 'Não há serviços pendentes de valor neste filtro.'
+                  : 'Use o botão "📸 Câmera SS" ou "🖼️ Enviar Foto SS" acima para cadastrar automaticamente pela foto da folha!'}
+              </Text>
+            </View>
+          )
+        }
+        contentContainerStyle={{ paddingBottom: 36 }}
+      />
 
-      <View style={styles.summaryReportContainer}>
-        <View style={styles.summaryHeader}>
-           <Text style={styles.cardTitle}>Serviços Registrados</Text>
-           <TouchableOpacity
-             style={styles.monthButton}
-             onPress={handleMonthButtonPress}
-           >
-             <Text style={styles.monthButtonText}>
-               {months[selectedMonth]?.label} de {new Date().getFullYear()}
-             </Text>
-           </TouchableOpacity>
+      {/* Modal: Galeria e Upload de Fotos do Caminhão (Antes / Depois) */}
+      <TruckPhotoManagerModal
+        visible={Boolean(photoModalService)}
+        service={photoModalService}
+        onClose={() => setPhotoModalService(null)}
+        onUpdated={() => loadServices()}
+      />
+
+      {/* Modal: Confirmação rápida de Foto SS Escaneada */}
+      <Modal
+        visible={Boolean(scanModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setScanModal(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <ScrollView
+            contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center' }}
+            style={{ width: '100%' }}
+          >
+            <View style={[styles.modalCard, { maxWidth: 460 }]}>
+              <Text style={styles.modalTitle}>
+                {scanModal?.autoSaved
+                  ? '✅ Serviço Adicionado pela Foto!'
+                  : '📷 Confira os Dados da Folha SS'}
+              </Text>
+              <Text style={styles.modalSub}>
+                {scanModal?.autoSaved
+                  ? 'O Chassi e a SS já foram salvos! Você pode fechar para definir o valor depois ou já informar o valor abaixo.'
+                  : 'Complete ou ajuste os campos identificados na imagem antes de salvar.'}
+              </Text>
+
+              {scanModal?.fotoPreview ? (
+                <Image
+                  source={{ uri: scanModal.fotoPreview }}
+                  style={styles.previewThumb}
+                  resizeMode="cover"
+                />
+              ) : null}
+
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inputLabel}>Número SS *</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={scanModal?.ss || ''}
+                    onChangeText={(t) => setScanModal((p) => ({ ...p, ss: t }))}
+                    placeholder="Ex: 3396680"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inputLabel}>Chassi *</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={scanModal?.chassi || ''}
+                    onChangeText={(t) => setScanModal((p) => ({ ...p, chassi: t }))}
+                    placeholder="Ex: 00887527"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                </View>
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inputLabel}>Placa</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={scanModal?.placa || ''}
+                    onChangeText={(t) => setScanModal((p) => ({ ...p, placa: t }))}
+                    placeholder="Ex: RDZ5C77"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inputLabel}>Modelo</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={scanModal?.modelo || ''}
+                    onChangeText={(t) => setScanModal((p) => ({ ...p, modelo: t }))}
+                    placeholder="Ex: FH (4)"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                </View>
+              </View>
+
+              <Text style={styles.inputLabel}>🔧 O que foi feito no caminhão (Serviço Realizado)</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {QUICK_SERVICES.map((tag) => (
+                  <TouchableOpacity
+                    key={tag}
+                    style={styles.quickChip}
+                    onPress={() =>
+                      setScanModal((p) => {
+                        const cur = String(p?.descricao || '').trim();
+                        if (!cur) return { ...p, descricao: tag };
+                        if (cur.toLowerCase().includes(tag.toLowerCase())) return p;
+                        return { ...p, descricao: `${cur}; ${tag}` };
+                      })
+                    }
+                  >
+                    <Text style={styles.quickChipText}>+ {tag}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TextInput
+                style={[styles.modalInput, { minHeight: 62, textAlignVertical: 'top' }]}
+                value={scanModal?.descricao || ''}
+                onChangeText={(t) => setScanModal((p) => ({ ...p, descricao: t }))}
+                multiline
+                placeholder="Ex: Montagem de cabine, instalação de para-brisa..."
+                placeholderTextColor={theme.textMuted}
+              />
+
+              <Text style={styles.inputLabel}>🚛 Vincular Fotos do Caminhão</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                <TouchableOpacity
+                  style={styles.attachModalBtn}
+                  onPress={() => handleAttachPhotoToScanModal(true)}
+                >
+                  <Text style={styles.attachModalBtnText}>📸 Tirar Foto do Caminhão</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.attachModalBtn}
+                  onPress={() => handleAttachPhotoToScanModal(false)}
+                >
+                  <Text style={styles.attachModalBtnText}>🖼️ Escolher Foto do Caminhão</Text>
+                </TouchableOpacity>
+              </View>
+              {Array.isArray(scanModal?.fotosCaminhao) && scanModal.fotosCaminhao.length > 0 ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                  {scanModal.fotosCaminhao.map((p) => (
+                    <Image
+                      key={p.id}
+                      source={{ uri: p.url }}
+                      style={{ width: 58, height: 58, borderRadius: 8 }}
+                    />
+                  ))}
+                </View>
+              ) : null}
+
+              <Text style={styles.inputLabel}>Valor (R$) — Opcional agora</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={scanModal?.valor || ''}
+                onChangeText={(t) => setScanModal((p) => ({ ...p, valor: t }))}
+                placeholder="Deixe vazio para definir sozinho depois"
+                keyboardType="numeric"
+                placeholderTextColor={theme.textMuted}
+              />
+
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { flex: 1 }]}
+                  onPress={handleConfirmScanModal}
+                >
+                  <Text style={styles.primaryModalBtnText}>
+                    {scanModal?.valor?.trim()
+                      ? 'Salvar Serviço com Valor'
+                      : 'Salvar Serviço (Definir Valor Depois)'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </ScrollView>
         </View>
-        <View style={styles.summaryRow}>
-          <Text style={styles.totalValue}>
-            Total do Mês: <Text style={styles.totalValueAmount}>R$ {totalValue.toFixed(2)}</Text>
-          </Text>
-          <Text style={styles.serviceCount}>Serviços: {filteredServices.length}</Text>
+      </Modal>
+
+      {/* Modal: Definir Valor e O Que Foi Feito no Caminhão */}
+      <Modal
+        visible={Boolean(valueModalService)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setValueModalService(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxWidth: 460 }]}>
+            <Text style={styles.modalTitle}>🔧 Serviço Realizado & Valor</Text>
+            <Text style={styles.modalSub}>
+              SS #{valueModalService?.ss || valueModalService?.ordem} • Chassi{' '}
+              {valueModalService?.chassi}
+            </Text>
+
+            <Text style={styles.inputLabel}>O que foi feito no caminhão</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+              {QUICK_SERVICES.map((tag) => (
+                <TouchableOpacity
+                  key={tag}
+                  style={styles.quickChip}
+                  onPress={() =>
+                    setQuickWorkInput((cur) => {
+                      const trimmed = String(cur || '').trim();
+                      if (!trimmed) return tag;
+                      if (trimmed.toLowerCase().includes(tag.toLowerCase())) return trimmed;
+                      return `${trimmed}; ${tag}`;
+                    })
+                  }
+                >
+                  <Text style={styles.quickChipText}>+ {tag}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TextInput
+              style={[styles.modalInput, { minHeight: 68, textAlignVertical: 'top' }]}
+              value={quickWorkInput}
+              onChangeText={setQuickWorkInput}
+              multiline
+              placeholder="Descreva o que foi feito neste caminhão..."
+              placeholderTextColor={theme.textMuted}
+            />
+
+            <Text style={styles.inputLabel}>Valor do Serviço (R$)</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={quickValueInput}
+              onChangeText={setQuickValueInput}
+              placeholder="Ex: 450.00 (ou deixe em branco para definir depois)"
+              keyboardType="numeric"
+              placeholderTextColor={theme.textMuted}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+              <TouchableOpacity
+                style={styles.secondaryModalBtn}
+                onPress={() => setValueModalService(null)}
+              >
+                <Text style={styles.secondaryModalBtnText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryModalBtn, { flex: 1 }]}
+                onPress={handleSaveQuickValue}
+                disabled={savingQuickValue}
+              >
+                <Text style={styles.primaryModalBtnText}>
+                  {savingQuickValue ? 'Salvando...' : 'Salvar Dados'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
+      </Modal>
 
-        <TouchableOpacity
-          style={styles.reportButton}
-          onPress={generateReport}
-        >
-          <Text style={styles.reportButtonText}>Exportar para TXT</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.serviceListContainer}>
-        <FlatList
-          data={filteredServices}
-          renderItem={renderServiceItem}
-          keyExtractor={(item, index) => index.toString()}
-          style={styles.list}
-          contentContainerStyle={styles.listContentContainer}
-        />
-      </View>
-
+      {/* Modal Seletor de Mês/Ano */}
       <Modal
         visible={showMonthPicker}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => {
-          setShowMonthPicker(false);
-        }}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowMonthPicker(false)}
       >
-        <View style={styles.modalContainer}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Selecione o Mês</Text>
-            <ScrollView>
-              {months.map((month) => (
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Selecionar Período</Text>
+            <View style={styles.yearSwitchRow}>
+              <TouchableOpacity
+                style={styles.yearBtn}
+                onPress={() => setSelectedYear((y) => y - 1)}
+              >
+                <Text style={styles.yearBtnText}>◀ {selectedYear - 1}</Text>
+              </TouchableOpacity>
+              <Text style={styles.yearCurrentText}>{selectedYear}</Text>
+              <TouchableOpacity
+                style={styles.yearBtn}
+                onPress={() => setSelectedYear((y) => y + 1)}
+              >
+                <Text style={styles.yearBtnText}>{selectedYear + 1} ▶</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 300 }}>
+              {months.map((m) => (
                 <TouchableOpacity
-                  key={month.value}
+                  key={m.value}
                   style={[
                     styles.monthOption,
-                    selectedMonth === month.value && styles.selectedMonth,
+                    selectedMonth === m.value && { backgroundColor: theme.primary },
                   ]}
                   onPress={() => {
-                    setSelectedMonth(month.value);
+                    setSelectedMonth(m.value);
                     setShowMonthPicker(false);
                   }}
                 >
                   <Text
                     style={[
                       styles.monthOptionText,
-                      selectedMonth === month.value && styles.selectedMonthText,
+                      selectedMonth === m.value && { color: '#fff', fontWeight: '700' },
                     ]}
                   >
-                    {month.label}
+                    {m.label}
                   </Text>
                 </TouchableOpacity>
               ))}
             </ScrollView>
+
             <TouchableOpacity
-              style={styles.closeButton}
+              style={[styles.secondaryModalBtn, { marginTop: 12 }]}
               onPress={() => setShowMonthPicker(false)}
             >
-              <Text style={styles.closeButtonText}>Fechar</Text>
+              <Text style={styles.secondaryModalBtnText}>Fechar</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
-      <TouchableOpacity
-        style={styles.addButtonFixed}
-        onPress={() => navigation.navigate('AddService')}
-      >
-        <Text style={styles.addButtonTextFixed}>+</Text>
-      </TouchableOpacity>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f5f5f5',
-  },
-  header: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-  },
-  summaryReportContainer: {
-    backgroundColor: '#fff',
-    marginHorizontal: 16,
-    marginTop: 8,
-    borderRadius: 8,
-    padding: 16,
-    elevation: 2,
-    marginBottom: 16,
-  },
-  summaryHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-  },
-  summaryRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  totalValue: {
-    fontSize: 18,
-    color: '#333',
-  },
-  totalValueAmount: {
-    fontWeight: 'bold',
-    color: '#4CAF50',
-  },
-  serviceCount: {
-    fontSize: 16,
-    color: '#555',
-  },
-  monthButton: {
-    backgroundColor: '#fff',
-    padding: 8,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: '#ddd',
-  },
-  monthButtonText: {
-    fontSize: 16,
-    color: '#333',
-  },
-  reportButton: {
-    backgroundColor: '#4CAF50',
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  reportButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  serviceListContainer: {
-    flex: 1,
-    backgroundColor: '#fff',
-    marginHorizontal: 16,
-    borderRadius: 8,
-    padding: 16,
-    elevation: 2,
-    marginBottom: 20,
-  },
-  list: {
-    // flexGrow: 1,
-  },
-  listContentContainer: {
-    paddingBottom: 10,
-  },
-  serviceItem: {
-    backgroundColor: '#fff',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 8,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    elevation: 1,
-    borderWidth: 1,
-    borderColor: '#eee',
-  },
-  serviceInfo: {
-    flex: 1,
-    marginRight: 10,
-  },
-  serviceText: {
-    fontSize: 15,
-    color: '#333',
-    marginBottom: 2,
-  },
-  editButton: {
-    padding: 8,
-    backgroundColor: '#007BFF',
-    borderRadius: 4,
-  },
-  editButtonText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  modalContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-  },
-  modalContent: {
-    backgroundColor: '#fff',
-    borderRadius: 8,
-    padding: 16,
-    width: '80%',
-    maxHeight: '80%',
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 16,
-    textAlign: 'center',
-  },
-  monthOption: {
-    padding: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#ddd',
-  },
-  selectedMonth: {
-    backgroundColor: '#007BFF',
-  },
-  monthOptionText: {
-    fontSize: 16,
-    color: '#333',
-  },
-  selectedMonthText: {
-    color: '#fff',
-  },
-  closeButton: {
-    backgroundColor: '#dc3545',
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  closeButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  addButtonFixed: {
-    position: 'absolute',
-    bottom: 20,
-    right: 20,
-    backgroundColor: '#007BFF',
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    justifyContent: 'center',
-    alignItems: 'center',
-    elevation: 8,
-  },
-  addButtonTextFixed: {
-    color: '#fff',
-    fontSize: 30,
-    lineHeight: 30,
-  },
-  buttonContainer: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  deleteButton: {
-    backgroundColor: '#ff4444',
-    padding: 8,
-    borderRadius: 4,
-    minWidth: 80,
-    alignItems: 'center',
-  },
-  deleteButtonText: {
-    color: 'white',
-    fontWeight: 'bold',
-  },
-});
+function getStyles(theme) {
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: theme.bg,
+      paddingHorizontal: 16,
+      paddingTop: 14,
+      maxWidth: 1060,
+      width: '100%',
+      alignSelf: 'center',
+    },
+    alertsStack: {
+      gap: 8,
+      marginBottom: 12,
+    },
+    alertBanner: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 10,
+      padding: 13,
+      borderRadius: 14,
+      borderWidth: 1,
+    },
+    alertWarning: {
+      backgroundColor: theme.warningSoft,
+      borderColor: theme.warning,
+    },
+    alertInfo: {
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primary,
+    },
+    alertTitle: {
+      fontSize: 13,
+      fontWeight: '800',
+    },
+    alertSub: {
+      fontSize: 12,
+      color: theme.textSecondary,
+      marginTop: 2,
+    },
+    alertActionBtn: {
+      paddingHorizontal: 13,
+      paddingVertical: 8,
+      borderRadius: 9,
+      borderWidth: 1,
+    },
+    quickActionCard: {
+      backgroundColor: theme.card,
+      borderRadius: 16,
+      padding: 16,
+      borderWidth: 1,
+      borderColor: theme.border,
+      marginBottom: 12,
+      gap: 12,
+    },
+    quickActionTitle: {
+      fontSize: 16,
+      fontWeight: '800',
+      color: theme.text,
+      marginBottom: 2,
+    },
+    quickActionSub: {
+      fontSize: 13,
+      color: theme.textSecondary,
+    },
+    quickButtonsWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    cameraBtn: {
+      backgroundColor: theme.primary,
+      paddingVertical: 11,
+      paddingHorizontal: 16,
+      borderRadius: 10,
+    },
+    cameraBtnText: {
+      color: '#fff',
+      fontWeight: '700',
+      fontSize: 14,
+    },
+    uploadPhotoBtn: {
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      paddingVertical: 11,
+      paddingHorizontal: 16,
+      borderRadius: 10,
+    },
+    uploadPhotoBtnText: {
+      color: theme.primary,
+      fontWeight: '700',
+      fontSize: 14,
+    },
+    manualBtn: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      paddingVertical: 11,
+      paddingHorizontal: 16,
+      borderRadius: 10,
+    },
+    manualBtnText: {
+      color: theme.text,
+      fontWeight: '700',
+      fontSize: 14,
+    },
+    toggleChartsBtn: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingVertical: 11,
+      paddingHorizontal: 14,
+      borderRadius: 10,
+      marginLeft: 'auto',
+    },
+    toggleChartsBtnText: {
+      color: theme.textSecondary,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    scanningBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      padding: 12,
+      borderRadius: 12,
+      marginBottom: 12,
+    },
+    scanningBannerText: {
+      color: theme.text,
+      fontSize: 13,
+      fontWeight: '600',
+      flex: 1,
+    },
+    filterBar: {
+      backgroundColor: theme.card,
+      borderRadius: 16,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: theme.border,
+      marginBottom: 14,
+      gap: 12,
+    },
+    kpiGroup: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 16,
+    },
+    kpiItem: {
+      minWidth: 110,
+    },
+    kpiLabel: {
+      fontSize: 12,
+      color: theme.textMuted,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+    },
+    kpiValue: {
+      fontSize: 20,
+      fontWeight: '800',
+      color: theme.text,
+      marginTop: 2,
+    },
+    searchAndMonthRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 10,
+      alignItems: 'center',
+    },
+    searchInput: {
+      flex: 1,
+      minWidth: 200,
+      backgroundColor: theme.inputBg,
+      color: theme.text,
+      borderWidth: 1,
+      borderColor: theme.border,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      fontSize: 14,
+    },
+    monthSelectorBtn: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderRadius: 10,
+    },
+    monthSelectorText: {
+      color: theme.text,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    serviceCard: {
+      backgroundColor: theme.card,
+      borderRadius: 14,
+      padding: 15,
+      marginBottom: 10,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    serviceTopRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 12,
+    },
+    ssPill: {
+      backgroundColor: theme.primarySoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 8,
+    },
+    ssPillText: {
+      color: theme.primary,
+      fontWeight: '800',
+      fontSize: 14,
+    },
+    modelTag: {
+      color: theme.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    photoTag: {
+      color: theme.accent,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    recurringTag: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 8,
+    },
+    recurringTagText: {
+      color: theme.textSecondary,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    badge: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 8,
+    },
+    badgeText: {
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    detailsGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 16,
+      marginBottom: 10,
+    },
+    detailBox: {
+      minWidth: 105,
+    },
+    detailLabel: {
+      fontSize: 11,
+      color: theme.textMuted,
+      textTransform: 'uppercase',
+      fontWeight: '600',
+    },
+    detailValue: {
+      fontSize: 15,
+      color: theme.text,
+      fontWeight: '700',
+      marginTop: 2,
+    },
+    clientLine: {
+      fontSize: 12,
+      color: theme.textSecondary,
+      marginBottom: 10,
+    },
+    workDoneBox: {
+      backgroundColor: theme.cardAlt,
+      borderRadius: 10,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      marginBottom: 10,
+    },
+    workDoneLabel: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: theme.primary,
+      marginBottom: 2,
+    },
+    workDoneText: {
+      fontSize: 13,
+      color: theme.text,
+      fontWeight: '600',
+      lineHeight: 18,
+    },
+    addWorkDoneBtn: {
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: theme.primary,
+      backgroundColor: theme.primarySoft,
+      borderRadius: 10,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      marginBottom: 10,
+      alignSelf: 'flex-start',
+    },
+    addWorkDoneBtnText: {
+      color: theme.primary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    quickChip: {
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 8,
+    },
+    quickChipText: {
+      color: theme.primary,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    attachModalBtn: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      paddingVertical: 8,
+      paddingHorizontal: 11,
+      borderRadius: 8,
+    },
+    attachModalBtnText: {
+      color: theme.primary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    thumbStrip: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 10,
+    },
+    thumbItem: {
+      width: 66,
+      height: 66,
+      borderRadius: 9,
+      overflow: 'hidden',
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      position: 'relative',
+    },
+    thumbImg: {
+      width: '100%',
+      height: '100%',
+    },
+    thumbLabelBox: {
+      position: 'absolute',
+      bottom: 0,
+      left: 0,
+      right: 0,
+      paddingVertical: 2,
+    },
+    thumbLabelText: {
+      color: '#fff',
+      fontSize: 9,
+      fontWeight: '800',
+      textAlign: 'center',
+    },
+    cardActions: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      flexWrap: 'wrap',
+      gap: 8,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: theme.border,
+    },
+    defineValueBtn: {
+      backgroundColor: theme.warningSoft,
+      borderWidth: 1,
+      borderColor: theme.warning,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 8,
+      marginRight: 'auto',
+    },
+    defineValueBtnText: {
+      color: theme.warning,
+      fontWeight: '800',
+      fontSize: 13,
+    },
+    photosBtn: {
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primary,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 8,
+    },
+    photosBtnText: {
+      color: theme.primary,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    historyBtn: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 8,
+    },
+    historyBtnText: {
+      color: theme.text,
+      fontWeight: '600',
+      fontSize: 13,
+    },
+    editBtn: {
+      backgroundColor: theme.cardAlt,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 8,
+    },
+    editBtnText: {
+      color: theme.text,
+      fontWeight: '600',
+      fontSize: 13,
+    },
+    deleteBtn: {
+      backgroundColor: theme.dangerSoft,
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 8,
+    },
+    deleteBtnText: {
+      color: theme.danger,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    emptyBox: {
+      backgroundColor: theme.card,
+      borderRadius: 16,
+      padding: 36,
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    emptyTitle: {
+      fontSize: 16,
+      fontWeight: '700',
+      color: theme.text,
+      marginBottom: 6,
+    },
+    emptySub: {
+      fontSize: 13,
+      color: theme.textSecondary,
+      textAlign: 'center',
+      maxWidth: 420,
+      lineHeight: 19,
+    },
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: theme.modalOverlay,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: 18,
+    },
+    modalCard: {
+      width: '100%',
+      maxWidth: 400,
+      backgroundColor: theme.card,
+      borderRadius: 18,
+      padding: 20,
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+    },
+    modalTitle: {
+      fontSize: 18,
+      fontWeight: '800',
+      color: theme.text,
+      marginBottom: 6,
+    },
+    modalSub: {
+      fontSize: 13,
+      color: theme.textSecondary,
+      marginBottom: 14,
+      lineHeight: 18,
+    },
+    previewThumb: {
+      width: '100%',
+      height: 120,
+      borderRadius: 10,
+      marginBottom: 12,
+      backgroundColor: theme.bgSecondary,
+    },
+    inputLabel: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: theme.textSecondary,
+      marginBottom: 4,
+    },
+    modalInput: {
+      backgroundColor: theme.inputBg,
+      color: theme.text,
+      borderWidth: 1,
+      borderColor: theme.border,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 15,
+      marginBottom: 10,
+    },
+    primaryModalBtn: {
+      backgroundColor: theme.primary,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      borderRadius: 10,
+      alignItems: 'center',
+    },
+    primaryModalBtnText: {
+      color: '#fff',
+      fontWeight: '700',
+      fontSize: 14,
+    },
+    secondaryModalBtn: {
+      backgroundColor: theme.cardAlt,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      borderRadius: 10,
+      alignItems: 'center',
+    },
+    secondaryModalBtnText: {
+      color: theme.text,
+      fontWeight: '600',
+      fontSize: 14,
+    },
+    yearSwitchRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      marginBottom: 12,
+    },
+    yearBtn: {
+      backgroundColor: theme.cardAlt,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 8,
+    },
+    yearBtnText: {
+      color: theme.textSecondary,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    yearCurrentText: {
+      color: theme.text,
+      fontWeight: '800',
+      fontSize: 16,
+    },
+    monthOption: {
+      paddingVertical: 11,
+      paddingHorizontal: 14,
+      borderRadius: 10,
+      marginBottom: 4,
+    },
+    monthOptionText: {
+      color: theme.text,
+      fontSize: 15,
+    },
+  });
+}
