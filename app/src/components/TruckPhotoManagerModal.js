@@ -34,6 +34,8 @@ export default function TruckPhotoManagerModal({
   const styles = getStyles(theme);
 
   const [photos, setPhotos] = useState([]);
+  const [ssPreviewUrl, setSsPreviewUrl] = useState('');
+  const [loadingMedia, setLoadingMedia] = useState(false);
   const [selectedType, setSelectedType] = useState('antes');
   const [captionInput, setCaptionInput] = useState('');
   const [addingPhoto, setAddingPhoto] = useState(false);
@@ -41,11 +43,37 @@ export default function TruckPhotoManagerModal({
   const [zoomPhoto, setZoomPhoto] = useState(null);
 
   useEffect(() => {
-    if (service) {
-      setPhotos(Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao : []);
+    let active = true;
+    if (visible && service) {
       setCaptionInput('');
+      const initialList = Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao : [];
+      const alreadyLoaded = initialList.length === 0 || initialList.every((p) => Boolean(p.url));
+      if (alreadyLoaded && service.fotoPreview !== undefined) {
+        setPhotos(initialList);
+        setSsPreviewUrl(service.fotoPreview || '');
+      } else {
+        setLoadingMedia(true);
+        const svcId = service.id || service._id || service.data;
+        api
+          .getServicePhotos(svcId)
+          .then((res) => {
+            if (!active) return;
+            setPhotos(Array.isArray(res?.fotosCaminhao) ? res.fotosCaminhao : []);
+            setSsPreviewUrl(res?.fotoPreview || '');
+          })
+          .catch(() => {
+            if (!active) return;
+            setPhotos(initialList.filter((p) => Boolean(p.url)));
+          })
+          .finally(() => {
+            if (active) setLoadingMedia(false);
+          });
+      }
     }
-  }, [service]);
+    return () => {
+      active = false;
+    };
+  }, [visible, service]);
 
   if (!service) return null;
 
@@ -203,10 +231,10 @@ export default function TruckPhotoManagerModal({
             ) : null}
 
             {/* Foto da Folha SS (se existir) */}
-            {service.fotoPreview ? (
+            {ssPreviewUrl ? (
               <View style={styles.ssPhotoRow}>
-                <TouchableOpacity onPress={() => setZoomPhoto({ url: service.fotoPreview, legenda: `Folha SS #${service.ss || service.ordem}` })}>
-                  <Image source={{ uri: service.fotoPreview }} style={styles.ssThumb} />
+                <TouchableOpacity onPress={() => setZoomPhoto({ url: ssPreviewUrl, legenda: `Folha SS #${service.ss || service.ordem}` })}>
+                  <Image source={{ uri: ssPreviewUrl }} style={styles.ssThumb} />
                 </TouchableOpacity>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.ssPhotoTitle}>📄 Foto da Folha de Solicitação (SS)</Text>
@@ -223,10 +251,17 @@ export default function TruckPhotoManagerModal({
                 <Text style={styles.sectionLabel}>
                   Fotos do Caminhão ({photos.length})
                 </Text>
-                {saving ? <ActivityIndicator size="small" color={theme.primary} /> : null}
+                {saving || loadingMedia ? <ActivityIndicator size="small" color={theme.primary} /> : null}
               </View>
 
-              {photos.length === 0 ? (
+              {loadingMedia ? (
+                <View style={styles.emptyGallery}>
+                  <ActivityIndicator size="large" color={theme.primary} />
+                  <Text style={[styles.emptyGalleryText, { marginTop: 8 }]}>
+                    Carregando fotos em alta resolução...
+                  </Text>
+                </View>
+              ) : photos.length === 0 ? (
                 <View style={styles.emptyGallery}>
                   <Text style={styles.emptyGalleryText}>
                     Nenhuma foto de Antes / Depois anexada a este caminhão ainda.

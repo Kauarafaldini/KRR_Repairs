@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -11,16 +11,19 @@ import {
   ScrollView,
   Modal,
   Image,
+  ActivityIndicator,
 } from 'react-native';
 import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
 import { compressImageDataUrl } from '../utils/imageCompressor';
 import { api } from '../services/api';
-
-const statusOptions = [
-  { label: 'Não Lançado', value: 'Não Lançado' },
-  { label: 'Lançado', value: 'Lançado' },
-];
+import {
+  WORKFLOW_STEPS,
+  getAllowedWorkflowSteps,
+  normalizeWorkflowKey,
+  canUserSetWorkflow,
+} from '../utils/workflow';
 
 const QUICK_SERVICES = [
   'Montagem de Cabine',
@@ -34,8 +37,19 @@ const QUICK_SERVICES = [
 
 export default function EditService({ route, navigation }) {
   const { theme } = useTheme();
+  const { user } = useAuth();
   const styles = getStyles(theme);
   const { service } = route.params;
+
+  const initialWf = normalizeWorkflowKey(service);
+  const allowedSteps = getAllowedWorkflowSteps(user?.role || 'manager');
+  const statusOptions = WORKFLOW_STEPS.filter(
+    (st) => st.key === initialWf || allowedSteps.some((a) => a.key === st.key)
+  ).map((st) => ({
+    label: `${st.icon} ${st.label}`,
+    value: st.key,
+    plainLabel: st.label,
+  }));
 
   const [ss, setSs] = useState(service.ss || service.ordem || '');
   const [chassi, setChassi] = useState(service.chassi || '');
@@ -49,13 +63,30 @@ export default function EditService({ route, navigation }) {
   const [valor, setValor] = useState(
     service.valor && Number(service.valor) > 0 ? String(service.valor) : ''
   );
-  const [status, setStatus] = useState(service.status || 'Não Lançado');
+  const [workflowStatus, setWorkflowStatus] = useState(initialWf);
   const [fotosCaminhao, setFotosCaminhao] = useState(
-    Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao : []
+    Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao.filter((p) => Boolean(p.url)) : []
   );
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [photoStage, setPhotoStage] = useState('depois');
   const [showStatusPicker, setShowStatusPicker] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const initialList = Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao : [];
+    if (initialList.length > 0 && initialList.some((p) => !p.url)) {
+      setLoadingPhotos(true);
+      api
+        .getServicePhotos(service.id || service._id || service.data)
+        .then((res) => {
+          if (Array.isArray(res?.fotosCaminhao)) {
+            setFotosCaminhao(res.fotosCaminhao);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setLoadingPhotos(false));
+    }
+  }, [service]);
 
   const notify = (title, msg) => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -116,7 +147,7 @@ export default function EditService({ route, navigation }) {
 
     setSaving(true);
     try {
-      await api.updateService(service.id || service._id || service.data, {
+      const payload = {
         ss: ss.trim(),
         ordem: ss.trim(),
         chassi: chassi.trim(),
@@ -128,9 +159,14 @@ export default function EditService({ route, navigation }) {
         servicoRealizado: descricao.trim(),
         valor: numericVal,
         valorPendente: numericVal <= 0,
-        status,
         fotosCaminhao,
-      });
+      };
+      if (workflowStatus !== initialWf && canUserSetWorkflow(user?.role, workflowStatus)) {
+        payload.workflowStatus = workflowStatus;
+        payload.status =
+          WORKFLOW_STEPS.find((w) => w.key === workflowStatus)?.label || service.status;
+      }
+      await api.updateService(service.id || service._id || service.data, payload);
       navigation.goBack();
     } catch (err) {
       notify('Erro', err.message || 'Não foi possível atualizar o serviço.');
@@ -339,18 +375,28 @@ export default function EditService({ route, navigation }) {
             </View>
           </View>
 
-          <Text style={styles.label}>Status</Text>
+          <Text style={styles.label}>Etapa do Fluxo</Text>
           <TouchableOpacity
             style={styles.statusButton}
             onPress={() => setShowStatusPicker(true)}
           >
-            <Text style={styles.statusButtonText}>{status}</Text>
+            <Text style={styles.statusButtonText}>
+              {statusOptions.find((o) => o.value === workflowStatus)?.label || service.status}
+            </Text>
           </TouchableOpacity>
+          {loadingPhotos ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <ActivityIndicator size="small" color={theme.primary} />
+              <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+                Sincronizando fotos anexadas...
+              </Text>
+            </View>
+          ) : null}
 
           <TouchableOpacity
-            style={[styles.saveButton, saving && { opacity: 0.7 }]}
+            style={[styles.saveButton, (saving || loadingPhotos) && { opacity: 0.7 }]}
             onPress={handleSave}
-            disabled={saving}
+            disabled={saving || loadingPhotos}
           >
             <Text style={styles.saveButtonText}>
               {saving ? 'Atualizando...' : 'Salvar Alterações'}
@@ -367,20 +413,20 @@ export default function EditService({ route, navigation }) {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Selecione o Status</Text>
+            <Text style={styles.modalTitle}>Selecione a Etapa do Fluxo</Text>
             {statusOptions.map((opt) => (
               <TouchableOpacity
                 key={opt.value}
-                style={[styles.statusOption, status === opt.value && styles.selectedStatus]}
+                style={[styles.statusOption, workflowStatus === opt.value && styles.selectedStatus]}
                 onPress={() => {
-                  setStatus(opt.value);
+                  setWorkflowStatus(opt.value);
                   setShowStatusPicker(false);
                 }}
               >
                 <Text
                   style={[
                     styles.statusOptionText,
-                    status === opt.value && { color: '#fff', fontWeight: '700' },
+                    workflowStatus === opt.value && { color: '#fff', fontWeight: '700' },
                   ]}
                 >
                   {opt.label}

@@ -1,5 +1,13 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  Platform,
+  useWindowDimensions,
+  SafeAreaView,
+} from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import Dashboard from './Dashboard';
@@ -9,213 +17,497 @@ import AdminPanel from './AdminPanel';
 
 export default function MainShell({ navigation }) {
   const { theme, isDark, toggleTheme } = useTheme();
-  const { user, isAdmin, isManager, isAssistant, isAccountant, isFiscal, canManageServices, roleLabel, logout } = useAuth();
-  const styles = getStyles(theme);
+  const {
+    user,
+    dbStatus,
+    isAdmin,
+    canManageServices,
+    canSeeCompanyFinance,
+    canSeeAccountantPortal,
+    roleLabel,
+    logout,
+  } = useAuth();
 
-  // Montagem das abas baseadas no cargo:
+  const { width } = useWindowDimensions();
+  const isWebDesktop = Platform.OS === 'web' && width >= 840;
+  const styles = getStyles(theme, isWebDesktop);
+
+  // Abas estritamente filtradas pelas permissões do cargo
   const tabs = [];
-  if (canManageServices || isFiscal) {
-    tabs.push({ key: 'services', label: '🔧 Serviços & Notas' });
+  if (canManageServices) {
+    tabs.push({
+      key: 'services',
+      icon: '🔧',
+      shortLabel: 'Serviços',
+      desktopLabel: 'Ordens de Serviço (SS)',
+    });
   }
-  tabs.push({ key: 'history', label: '🚛 Prontuário (Chassi/Placa)' });
-  if (isAdmin || isAccountant || isFiscal) {
-    tabs.push({ key: 'financial', label: '📊 Relatório Financeiro (DANFE)' });
-  }
-  if (isAdmin) {
-    tabs.push({ key: 'admin', label: '⚙️ Equipe & Certificado' });
+  tabs.push({
+    key: 'history',
+    icon: '🚛',
+    shortLabel: 'Prontuário',
+    desktopLabel: 'Prontuário por Chassi',
+  });
+
+  // Somente Responsável da Empresa ('fiscal') e Admin/Dono veem Financeiro Real & Gastos
+  if (canSeeCompanyFinance) {
+    tabs.push({
+      key: 'financial',
+      icon: '💰',
+      shortLabel: 'Financeiro',
+      desktopLabel: 'Financeiro (D+15) & Gastos',
+    });
   }
 
-  const defaultTab = canManageServices || isFiscal ? 'services' : 'financial';
+  // O Contador vê apenas o Portal de Emissão de DANFE (sem gastos da empresa)
+  if (canSeeAccountantPortal) {
+    tabs.push({
+      key: 'danfe_portal',
+      icon: '🧾',
+      shortLabel: 'DANFE',
+      desktopLabel: 'Portal Contábil (DANFE)',
+    });
+  }
+
+  if (isAdmin) {
+    tabs.push({
+      key: 'admin',
+      icon: '⚙️',
+      shortLabel: 'Equipe',
+      desktopLabel: 'Equipe & Certificado',
+    });
+  }
+
+  const defaultTab = canManageServices ? 'services' : canSeeAccountantPortal ? 'danfe_portal' : 'history';
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [historyFilterChassi, setHistoryFilterChassi] = useState('');
+
+  useEffect(() => {
+    if (!tabs.some((t) => t.key === activeTab)) {
+      setActiveTab(defaultTab);
+    }
+  }, [user?.role]);
 
   const handleOpenTruckHistory = (chassiOrPlaca) => {
     setHistoryFilterChassi(String(chassiOrPlaca || '').trim());
     setActiveTab('history');
   };
 
-  return (
-    <View style={styles.root}>
-      {/* Top Navbar */}
-      <View style={styles.topHeader}>
-        <View style={styles.topHeaderInner}>
-          <View style={styles.brandGroup}>
-            <View style={styles.logoBox}>
-              <Text style={styles.logoText}>KRR</Text>
+  const renderContent = () => {
+    if (activeTab === 'services' && canManageServices) {
+      return (
+        <Dashboard
+          navigation={navigation}
+          onOpenTruckHistory={handleOpenTruckHistory}
+          onOpenFinancial={
+            canSeeCompanyFinance ? () => setActiveTab('financial') : undefined
+          }
+        />
+      );
+    }
+    if (activeTab === 'history') {
+      return (
+        <TruckHistory
+          initialQuery={historyFilterChassi}
+          onClearInitialQuery={() => setHistoryFilterChassi('')}
+        />
+      );
+    }
+    if (activeTab === 'financial' && canSeeCompanyFinance) {
+      return <FinancialReport mode="company" />;
+    }
+    if (activeTab === 'danfe_portal' && canSeeAccountantPortal) {
+      return <FinancialReport mode="accountant_only" />;
+    }
+    if (activeTab === 'admin' && isAdmin) {
+      return <AdminPanel />;
+    }
+    return null;
+  };
+
+  // =========================================================================
+  // LAYOUT 1: WEB DESKTOP (Sidebar Lateral Fixa + Área de Trabalho Ampla)
+  // =========================================================================
+  if (isWebDesktop) {
+    return (
+      <View style={styles.desktopRoot}>
+        {/* Sidebar Lateral */}
+        <View style={styles.sidebar}>
+          <View>
+            <View style={styles.sidebarBrand}>
+              <View style={styles.logoBox}>
+                <Text style={styles.logoText}>KRR</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.brandName}>KRR Reparações</Text>
+                <Text style={styles.dbModeText}>
+                  {dbStatus?.mongoConnected ? '🟢 MongoDB Atlas Online' : '⚡ Conexão Ativa'}
+                </Text>
+              </View>
             </View>
-            <View>
-              <Text style={styles.brandName}>KRR Reparações</Text>
-              <Text style={styles.userRoleText}>
-                {roleLabel} • {user?.name || user?.email}
+
+            {/* Card do Usuário e Cargo */}
+            <View style={styles.userCard}>
+              <Text style={styles.userCardRole}>{roleLabel}</Text>
+              <Text style={styles.userCardName} numberOfLines={1}>
+                {user?.name || user?.email}
               </Text>
+              {user?.isDemoPreview ? (
+                <TouchableOpacity style={styles.switchRoleBanner} onPress={logout}>
+                  <Text style={styles.switchRoleBannerText}>
+                    🔄 Trocar Cargo de Teste
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
+            {/* Menu Lateral */}
+            <View style={styles.sidebarMenu}>
+              <Text style={styles.menuSectionLabel}>NAVEGAÇÃO</Text>
+              {tabs.map((tab) => {
+                const active = activeTab === tab.key;
+                return (
+                  <TouchableOpacity
+                    key={tab.key}
+                    style={[styles.sidebarItem, active && styles.sidebarItemActive]}
+                    onPress={() => setActiveTab(tab.key)}
+                  >
+                    <Text style={{ fontSize: 16 }}>{tab.icon}</Text>
+                    <Text
+                      style={[
+                        styles.sidebarItemText,
+                        active && styles.sidebarItemTextActive,
+                      ]}
+                    >
+                      {tab.desktopLabel}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           </View>
 
-          <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.themeToggleBtn} onPress={toggleTheme}>
-              <Text style={styles.themeToggleText}>
-                {isDark ? '☀️ Claro' : '🌙 Escuro'}
+          {/* Rodapé da Sidebar */}
+          <View style={styles.sidebarFooter}>
+            <TouchableOpacity style={styles.sidebarFooterBtn} onPress={toggleTheme}>
+              <Text style={styles.sidebarFooterBtnText}>
+                {isDark ? '☀️ Mudar p/ Tema Claro' : '🌙 Mudar p/ Tema Escuro'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.logoutBtn} onPress={logout}>
-              <Text style={styles.logoutText}>Sair</Text>
+            <TouchableOpacity style={styles.logoutBtnDesktop} onPress={logout}>
+              <Text style={styles.logoutText}>Sair da Conta</Text>
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* Navigation Tabs */}
-        {tabs.length > 1 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabsBar}
-          >
-            {tabs.map((tab) => {
-              const active = activeTab === tab.key;
-              return (
-                <TouchableOpacity
-                  key={tab.key}
-                  style={[styles.tabButton, active && styles.tabButtonActive]}
-                  onPress={() => setActiveTab(tab.key)}
-                >
-                  <Text style={[styles.tabButtonText, active && styles.tabButtonTextActive]}>
-                    {tab.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        ) : null}
+        {/* Área Principal Desktop */}
+        <View style={styles.desktopMain}>{renderContent()}</View>
+      </View>
+    );
+  }
+
+  // =========================================================================
+  // LAYOUT 2: CELULAR / MOBILE (Header Compacto + Barra Inferior Nativa)
+  // =========================================================================
+  return (
+    <SafeAreaView style={styles.mobileRoot}>
+      <View style={styles.mobileHeader}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <View style={styles.logoBoxSmall}>
+            <Text style={styles.logoTextSmall}>KRR</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.brandNameMobile} numberOfLines={1}>
+              KRR Reparações
+            </Text>
+            <Text style={styles.mobileRoleSub} numberOfLines={1}>
+              {roleLabel}
+            </Text>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TouchableOpacity style={styles.iconBtnMobile} onPress={toggleTheme}>
+            <Text style={{ fontSize: 15 }}>{isDark ? '☀️' : '🌙'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.logoutBtnMobile} onPress={logout}>
+            <Text style={styles.logoutTextMobile}>
+              {user?.isDemoPreview ? 'Trocar Cargo' : 'Sair'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
-      {/* Active Tab Content */}
-      <View style={styles.body}>
-        {activeTab === 'services' ? (
-          <Dashboard
-            navigation={navigation}
-            onOpenTruckHistory={handleOpenTruckHistory}
-            onOpenFinancial={() => setActiveTab('financial')}
-          />
-        ) : null}
-        {activeTab === 'history' ? (
-          <TruckHistory
-            initialQuery={historyFilterChassi}
-            onClearInitialQuery={() => setHistoryFilterChassi('')}
-          />
-        ) : null}
-        {activeTab === 'financial' ? <FinancialReport /> : null}
-        {activeTab === 'admin' && isAdmin ? <AdminPanel /> : null}
-      </View>
-    </View>
+      <View style={styles.mobileBody}>{renderContent()}</View>
+
+      {/* Bottom Tab Bar exclusiva da visualização Mobile */}
+      {tabs.length > 1 ? (
+        <View style={styles.bottomTabBar}>
+          {tabs.map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={styles.bottomTabItem}
+                onPress={() => setActiveTab(tab.key)}
+              >
+                <View
+                  style={[
+                    styles.bottomIconPill,
+                    active && { backgroundColor: theme.primarySoft },
+                  ]}
+                >
+                  <Text style={{ fontSize: 17 }}>{tab.icon}</Text>
+                </View>
+                <Text
+                  style={[
+                    styles.bottomTabLabel,
+                    active && { color: theme.primary, fontWeight: '800' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {tab.shortLabel}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      ) : null}
+    </SafeAreaView>
   );
 }
 
 function getStyles(theme) {
   return StyleSheet.create({
-    root: {
+    desktopRoot: {
       flex: 1,
+      flexDirection: 'row',
       backgroundColor: theme.bg,
     },
-    topHeader: {
+    sidebar: {
+      width: 265,
       backgroundColor: theme.headerBg,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.border,
-      paddingTop: 12,
-    },
-    topHeaderInner: {
-      maxWidth: 1060,
-      width: '100%',
-      alignSelf: 'center',
-      paddingHorizontal: 16,
-      paddingBottom: 10,
-      flexDirection: 'row',
+      borderRightWidth: 1,
+      borderRightColor: theme.border,
+      padding: 18,
       justifyContent: 'space-between',
-      alignItems: 'center',
-      flexWrap: 'wrap',
-      gap: 10,
     },
-    brandGroup: {
+    sidebarBrand: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 12,
+      marginBottom: 18,
     },
     logoBox: {
       backgroundColor: theme.primary,
-      paddingHorizontal: 11,
-      paddingVertical: 7,
-      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 12,
     },
     logoText: {
       color: '#fff',
-      fontWeight: '800',
-      fontSize: 14,
-      letterSpacing: 0.8,
+      fontWeight: '900',
+      fontSize: 16,
+      letterSpacing: 1,
     },
     brandName: {
-      color: theme.text,
-      fontSize: 16,
+      fontSize: 17,
       fontWeight: '800',
+      color: theme.text,
     },
-    userRoleText: {
-      color: theme.textSecondary,
-      fontSize: 12,
+    dbModeText: {
+      fontSize: 11,
+      color: theme.success,
+      fontWeight: '600',
+      marginTop: 2,
     },
-    headerActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    themeToggleBtn: {
+    userCard: {
       backgroundColor: theme.cardAlt,
       borderWidth: 1,
-      borderColor: theme.borderStrong,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
-      borderRadius: 9,
+      borderColor: theme.border,
+      borderRadius: 14,
+      padding: 12,
+      marginBottom: 20,
     },
-    themeToggleText: {
+    userCardRole: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: theme.primary,
+    },
+    userCardName: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: theme.text,
+      marginTop: 3,
+    },
+    switchRoleBanner: {
+      marginTop: 8,
+      backgroundColor: theme.warningSoft,
+      borderWidth: 1,
+      borderColor: theme.warning,
+      borderRadius: 8,
+      paddingVertical: 6,
+      alignItems: 'center',
+    },
+    switchRoleBannerText: {
+      color: theme.warning,
+      fontSize: 11,
+      fontWeight: '800',
+    },
+    sidebarMenu: {
+      gap: 6,
+    },
+    menuSectionLabel: {
+      fontSize: 10,
+      fontWeight: '800',
+      color: theme.textMuted,
+      letterSpacing: 0.8,
+      marginBottom: 4,
+      paddingHorizontal: 6,
+    },
+    sidebarItem: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 11,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+    },
+    sidebarItemActive: {
+      backgroundColor: theme.primary,
+    },
+    sidebarItemText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: theme.textSecondary,
+    },
+    sidebarItemTextActive: {
+      color: '#fff',
+      fontWeight: '800',
+    },
+    sidebarFooter: {
+      gap: 8,
+      paddingTop: 14,
+      borderTopWidth: 1,
+      borderTopColor: theme.border,
+    },
+    sidebarFooterBtn: {
+      backgroundColor: theme.card,
+      borderWidth: 1,
+      borderColor: theme.border,
+      borderRadius: 10,
+      paddingVertical: 10,
+      alignItems: 'center',
+    },
+    sidebarFooterBtnText: {
       color: theme.text,
       fontSize: 12,
       fontWeight: '700',
     },
-    logoutBtn: {
+    logoutBtnDesktop: {
       backgroundColor: theme.dangerSoft,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
-      borderRadius: 9,
+      borderWidth: 1,
+      borderColor: theme.danger,
+      borderRadius: 10,
+      paddingVertical: 10,
+      alignItems: 'center',
     },
     logoutText: {
       color: theme.danger,
-      fontSize: 12,
-      fontWeight: '700',
-    },
-    tabsBar: {
-      maxWidth: 1060,
-      width: '100%',
-      alignSelf: 'center',
-      paddingHorizontal: 16,
-      gap: 8,
-    },
-    tabButton: {
-      paddingVertical: 10,
-      paddingHorizontal: 14,
-      borderBottomWidth: 3,
-      borderBottomColor: 'transparent',
-    },
-    tabButtonActive: {
-      borderBottomColor: theme.primary,
-    },
-    tabButtonText: {
-      color: theme.textSecondary,
-      fontSize: 14,
-      fontWeight: '600',
-    },
-    tabButtonTextActive: {
-      color: theme.primary,
+      fontSize: 13,
       fontWeight: '800',
     },
-    body: {
+    desktopMain: {
       flex: 1,
+      backgroundColor: theme.bg,
+    },
+
+    // MOBILE STYLES
+    mobileRoot: {
+      flex: 1,
+      backgroundColor: theme.bg,
+    },
+    mobileHeader: {
+      backgroundColor: theme.headerBg,
+      borderBottomWidth: 1,
+      borderBottomColor: theme.border,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: 8,
+    },
+    logoBoxSmall: {
+      backgroundColor: theme.primary,
+      paddingHorizontal: 9,
+      paddingVertical: 6,
+      borderRadius: 9,
+    },
+    logoTextSmall: {
+      color: '#fff',
+      fontWeight: '900',
+      fontSize: 13,
+    },
+    brandNameMobile: {
+      fontSize: 15,
+      fontWeight: '800',
+      color: theme.text,
+    },
+    mobileRoleSub: {
+      fontSize: 11,
+      color: theme.primary,
+      fontWeight: '700',
+    },
+    iconBtnMobile: {
+      backgroundColor: theme.card,
+      borderWidth: 1,
+      borderColor: theme.border,
+      width: 36,
+      height: 36,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    logoutBtnMobile: {
+      backgroundColor: theme.dangerSoft,
+      borderWidth: 1,
+      borderColor: theme.danger,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: 9,
+    },
+    logoutTextMobile: {
+      color: theme.danger,
+      fontSize: 12,
+      fontWeight: '800',
+    },
+    mobileBody: {
+      flex: 1,
+    },
+    bottomTabBar: {
+      flexDirection: 'row',
+      backgroundColor: theme.headerBg,
+      borderTopWidth: 1,
+      borderTopColor: theme.border,
+      paddingVertical: 6,
+      paddingHorizontal: 4,
+    },
+    bottomTabItem: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 2,
+    },
+    bottomIconPill: {
+      paddingHorizontal: 14,
+      paddingVertical: 3,
+      borderRadius: 999,
+    },
+    bottomTabLabel: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: theme.textSecondary,
     },
   });
 }

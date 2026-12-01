@@ -1,9 +1,38 @@
+const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { store, getDbStatus } = require('../config/db');
 const { signToken, requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
+
+const DEMO_ROLES = {
+  admin: {
+    name: 'Visualização: Admin / Dono',
+    email: 'preview.admin@krr.local',
+    role: 'admin',
+  },
+  fiscal: {
+    name: 'Visualização: Resp. Empresa (Financeiro)',
+    email: 'preview.fiscal@krr.local',
+    role: 'fiscal',
+  },
+  manager: {
+    name: 'Visualização: Chefe da Reforma',
+    email: 'preview.manager@krr.local',
+    role: 'manager',
+  },
+  assistant: {
+    name: 'Visualização: Assistente da Reforma',
+    email: 'preview.assistant@krr.local',
+    role: 'assistant',
+  },
+  accountant: {
+    name: 'Visualização: Contador (DANFE)',
+    email: 'preview.accountant@krr.local',
+    role: 'accountant',
+  },
+};
 
 router.post('/login', async (req, res) => {
   try {
@@ -28,6 +57,7 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
 
+    const settings = await store.getSettings();
     const token = signToken(user);
     return res.json({
       token,
@@ -37,6 +67,7 @@ router.post('/login', async (req, res) => {
         email: user.email,
         role: user.role,
       },
+      settings,
       dbStatus: getDbStatus(),
     });
   } catch (err) {
@@ -44,9 +75,61 @@ router.post('/login', async (req, res) => {
   }
 });
 
+// Login rápido temporário por cargo para testar e visualizar a tela de cada perfil
+router.post('/demo-role', async (req, res) => {
+  try {
+    if (String(process.env.DISABLE_DEMO_LOGIN || '').toLowerCase() === 'true') {
+      return res.status(403).json({ error: 'O modo de visualização rápida está desativado.' });
+    }
+
+    const { role } = req.body || {};
+    const preset = DEMO_ROLES[role];
+    if (!preset) {
+      return res.status(400).json({ error: 'Cargo de visualização inválido.' });
+    }
+
+    let user = await store.findUserByEmail(preset.email);
+    if (!user) {
+      const randomLockHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 8);
+      user = await store.createUser({
+        name: preset.name,
+        email: preset.email,
+        passwordHash: randomLockHash,
+        role: preset.role,
+        active: true,
+        createdBy: 'demo_preview',
+      });
+    } else if (!user.active || user.role !== preset.role) {
+      user = await store.updateUser(user.id, { active: true, role: preset.role, name: preset.name });
+    }
+
+    const settings = await store.getSettings();
+    const token = signToken(user);
+    return res.json({
+      token,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        isDemoPreview: true,
+      },
+      settings,
+      dbStatus: getDbStatus(),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Erro ao iniciar visualização de cargo: ' + err.message });
+  }
+});
+
 router.get('/me', requireAuth, async (req, res) => {
+  const settings = await store.getSettings().catch(() => ({
+    allowAccountantCertificate: false,
+    defaultPaymentDays: 15,
+  }));
   return res.json({
     user: req.user,
+    settings,
     dbStatus: getDbStatus(),
   });
 });

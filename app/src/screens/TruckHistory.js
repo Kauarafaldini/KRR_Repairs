@@ -10,6 +10,7 @@ import {
   Image,
 } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
 
@@ -22,6 +23,7 @@ function formatBRL(val) {
 
 export default function TruckHistory({ initialQuery = '', onClearInitialQuery }) {
   const { theme } = useTheme();
+  const { canManageServices } = useAuth();
   const styles = getStyles(theme);
 
   const [services, setServices] = useState([]);
@@ -316,31 +318,38 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
                           <Text style={styles.visitDesc}>🔧 {v.descricao}</Text>
                         ) : null}
 
-                        {/* Miniaturas das fotos de Antes e Depois */}
+                        {/* Fotos sob demanda (arquivos pesados separados da listagem) */}
                         <View style={styles.visitPhotosRow}>
-                          {photosList.map((p, pIdx) => (
-                            <TouchableOpacity
-                              key={p.id || pIdx}
-                              style={styles.miniPhotoWrap}
-                              onPress={() => setPhotoModalService(v)}
-                            >
-                              <Image source={{ uri: p.url }} style={styles.miniPhoto} />
-                              <Text style={styles.miniPhotoTag}>
-                                {p.tipo === 'antes'
-                                  ? 'ANTES'
-                                  : p.tipo === 'depois'
-                                  ? 'DEPOIS'
-                                  : 'FOTO'}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
+                          {photosList
+                            .filter((p) => Boolean(p.url))
+                            .map((p, pIdx) => (
+                              <TouchableOpacity
+                                key={p.id || pIdx}
+                                style={styles.miniPhotoWrap}
+                                onPress={() => setPhotoModalService(v)}
+                              >
+                                <Image source={{ uri: p.url }} style={styles.miniPhoto} />
+                                <Text style={styles.miniPhotoTag}>
+                                  {p.tipo === 'antes'
+                                    ? 'ANTES'
+                                    : p.tipo === 'depois'
+                                    ? 'DEPOIS'
+                                    : 'FOTO'}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
 
                           <TouchableOpacity
                             style={styles.managePhotosBtn}
                             onPress={() => setPhotoModalService(v)}
                           >
                             <Text style={styles.managePhotosBtnText}>
-                              📸 {photosList.length > 0 ? `Ver / Anexar Fotos (${photosList.length})` : '+ Anexar Fotos (Antes/Depois)'}
+                              📸{' '}
+                              {photosList.length > 0
+                                ? `Abrir Galeria Antes/Depois (${photosList.length})`
+                                : canManageServices
+                                ? '+ Anexar Fotos (Antes/Depois)'
+                                : 'Sem fotos registradas'}
                             </Text>
                           </TouchableOpacity>
                         </View>
@@ -359,6 +368,7 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
         service={photoModalService}
         onClose={() => setPhotoModalService(null)}
         onUpdated={() => loadServices()}
+        readOnly={!canManageServices}
       />
     </ScrollView>
   );

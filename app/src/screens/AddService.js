@@ -15,13 +15,10 @@ import {
 } from 'react-native';
 import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
 import { compressImageDataUrl } from '../utils/imageCompressor';
 import { api } from '../services/api';
-
-const statusOptions = [
-  { label: 'Não Lançado', value: 'Não Lançado' },
-  { label: 'Lançado', value: 'Lançado' },
-];
+import { getAllowedWorkflowSteps, WORKFLOW_STEPS } from '../utils/workflow';
 
 const QUICK_SERVICES = [
   'Montagem de Cabine',
@@ -35,7 +32,17 @@ const QUICK_SERVICES = [
 
 export default function AddService({ navigation }) {
   const { theme } = useTheme();
+  const { user } = useAuth();
   const styles = getStyles(theme);
+
+  const allowedSteps = getAllowedWorkflowSteps(user?.role || 'manager');
+  const statusOptions = (allowedSteps.length > 0 ? allowedSteps : WORKFLOW_STEPS.slice(0, 3)).map(
+    (st) => ({
+      label: `${st.icon} ${st.label}`,
+      value: st.key,
+      plainLabel: st.label,
+    })
+  );
 
   const [ss, setSs] = useState('');
   const [chassi, setChassi] = useState('');
@@ -45,7 +52,7 @@ export default function AddService({ navigation }) {
   const [cnpjCliente, setCnpjCliente] = useState('');
   const [descricao, setDescricao] = useState('');
   const [valor, setValor] = useState('');
-  const [status, setStatus] = useState('Não Lançado');
+  const [workflowStatus, setWorkflowStatus] = useState('em_servico');
   const [fotoPreview, setFotoPreview] = useState('');
   const [origemCadastro, setOrigemCadastro] = useState('manual');
   const [fotosCaminhao, setFotosCaminhao] = useState([]);
@@ -169,7 +176,9 @@ export default function AddService({ navigation }) {
         servicoRealizado: descricao.trim(),
         valor: numericValor,
         valorPendente: numericValor <= 0,
-        status,
+        workflowStatus,
+        status:
+          statusOptions.find((o) => o.value === workflowStatus)?.plainLabel || 'Em Serviço',
         origemCadastro,
         fotoPreview,
         fotosCaminhao,
@@ -406,12 +415,14 @@ export default function AddService({ navigation }) {
             </View>
           </View>
 
-          <Text style={styles.label}>Status</Text>
+          <Text style={styles.label}>Etapa Inicial do Fluxo</Text>
           <TouchableOpacity
             style={styles.statusButton}
             onPress={() => setShowStatusPicker(true)}
           >
-            <Text style={styles.statusButtonText}>{status}</Text>
+            <Text style={styles.statusButtonText}>
+              {statusOptions.find((o) => o.value === workflowStatus)?.label || '🔧 Em Serviço'}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -438,20 +449,20 @@ export default function AddService({ navigation }) {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Selecione o Status</Text>
+            <Text style={styles.modalTitle}>Selecione a Etapa do Fluxo</Text>
             {statusOptions.map((opt) => (
               <TouchableOpacity
                 key={opt.value}
-                style={[styles.statusOption, status === opt.value && styles.selectedStatus]}
+                style={[styles.statusOption, workflowStatus === opt.value && styles.selectedStatus]}
                 onPress={() => {
-                  setStatus(opt.value);
+                  setWorkflowStatus(opt.value);
                   setShowStatusPicker(false);
                 }}
               >
                 <Text
                   style={[
                     styles.statusOptionText,
-                    status === opt.value && { color: '#fff', fontWeight: '700' },
+                    workflowStatus === opt.value && { color: '#fff', fontWeight: '700' },
                   ]}
                 >
                   {opt.label}

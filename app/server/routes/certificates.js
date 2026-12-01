@@ -7,15 +7,79 @@ const router = express.Router();
 
 router.use(requireAuth);
 
-router.get('/info', async (_req, res) => {
+async function checkCertificateAccess(user) {
+  if (!user) return { allowed: false, reason: 'Não autenticado.' };
+  // Admin e Responsável/Dono da Empresa ('fiscal') sempre possuem acesso
+  if (user.role === 'admin' || user.role === 'fiscal') {
+    return { allowed: true };
+  }
+  // Contador só possui acesso se o Admin habilitou explicitamente nas configurações
+  if (user.role === 'accountant') {
+    const settings = await store.getSettings();
+    if (settings.allowAccountantCertificate) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason: 'O acesso ao Certificado Digital para o contador está desativado pelo administrador.',
+    };
+  }
+  return {
+    allowed: false,
+    reason: 'Seu cargo não possui permissão para acessar o Certificado Digital da empresa.',
+  };
+}
+
+router.get('/settings', async (req, res) => {
   try {
-    const cert = await store.getActiveCertificate();
+    const settings = await store.getSettings();
+    return res.json(settings);
+  } catch (err) {
+    return res.status(500).json({ error: 'Erro ao consultar configurações do certificado.' });
+  }
+});
+
+// Apenas o Admin pode configurar se o Contador tem ou não acesso ao Certificado Digital
+router.patch('/settings', requireAdmin, async (req, res) => {
+  try {
+    const { allowAccountantCertificate, defaultPaymentDays } = req.body || {};
+    const updated = await store.updateSettings({
+      allowAccountantCertificate,
+      defaultPaymentDays,
+      updatedBy: req.user.email,
+    });
+    return res.json(updated);
+  } catch (err) {
+    return res.status(500).json({ error: 'Erro ao salvar configurações do certificado.' });
+  }
+});
+
+router.get('/info', async (req, res) => {
+  try {
+    const access = await checkCertificateAccess(req.user);
+    if (!access.allowed) {
+      return res.status(403).json({
+        error: access.reason,
+        accessDenied: true,
+      });
+    }
+
+    const [cert, settings] = await Promise.all([
+      store.getActiveCertificate(),
+      store.getSettings(),
+    ]);
+
     if (!cert) {
-      return res.json({ hasCertificate: false, certificate: null });
+      return res.json({
+        hasCertificate: false,
+        certificate: null,
+        settings,
+      });
     }
 
     return res.json({
       hasCertificate: true,
+      settings,
       certificate: {
         id: cert.id,
         fileName: cert.fileName,
@@ -37,8 +101,15 @@ router.get('/info', async (_req, res) => {
   }
 });
 
-router.post('/', requireAdmin, async (req, res) => {
+router.post('/', async (req, res) => {
   try {
+    // Apenas Admin e Responsável/Dono da Empresa podem enviar/atualizar o Certificado Digital
+    if (req.user.role !== 'admin' && req.user.role !== 'fiscal') {
+      return res.status(403).json({
+        error: 'Apenas o Administrador ou Dono/Responsável da empresa pode enviar o Certificado Digital.',
+      });
+    }
+
     const {
       fileName,
       mimeType,
@@ -99,6 +170,11 @@ router.post('/', requireAdmin, async (req, res) => {
 
 router.get('/download', async (req, res) => {
   try {
+    const access = await checkCertificateAccess(req.user);
+    if (!access.allowed) {
+      return res.status(403).json({ error: access.reason });
+    }
+
     const cert = await store.getActiveCertificate();
     if (!cert || !cert.fileBase64) {
       return res.status(404).json({ error: 'Nenhum certificado digital cadastrado.' });

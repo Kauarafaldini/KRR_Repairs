@@ -6,9 +6,10 @@ const TOKEN_KEY = '@krr_auth_token';
 const API_BASE_URL_KEY = '@krr_api_base_url';
 const OFFLINE_USERS_KEY = '@krr_offline_users';
 const OFFLINE_SERVICES_KEY = '@krr_services';
+const OFFLINE_EXPENSES_KEY = '@krr_expenses';
 const OFFLINE_CERT_KEY = '@krr_offline_cert';
+const OFFLINE_SETTINGS_KEY = '@krr_offline_settings';
 
-// Na web usa o servidor integrado na mesma origem (/api); no Android usa a URL configurada (Render) ou 10.0.2.2:4000
 const DEFAULT_BASE_URL =
   Platform.OS === 'web' ? '/api' : 'http://10.0.2.2:4000/api';
 
@@ -51,8 +52,14 @@ export async function getStoredToken() {
   return authToken;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Requisição HTTP resiliente com retry automático para absorver cold-starts ou oscilações do Render
 async function request(endpoint, options = {}) {
   const token = await getStoredToken();
+  const baseUrl = await getApiBaseUrl();
+  const isRemoteServer = Platform.OS === 'web' || !baseUrl.includes('10.0.2.2');
+
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -61,41 +68,55 @@ async function request(endpoint, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutMs = options.timeoutMs || (Platform.OS === 'web' ? 35000 : 6000);
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const maxAttempts = options.retries !== undefined ? options.retries : isRemoteServer ? 2 : 1;
+  const timeoutMs = options.timeoutMs || (isRemoteServer ? 28000 : 5000);
 
-  try {
-    const baseUrl = await getApiBaseUrl();
-    const response = await fetch(`${baseUrl}${endpoint}`, {
-      ...options,
-      headers,
-      signal: controller ? controller.signal : undefined,
-    });
-    if (timer) clearTimeout(timer);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const err = new Error(data.error || `Erro HTTP ${response.status}`);
-      err.status = response.status;
-      throw err;
+    try {
+      const response = await fetch(`${baseUrl}${endpoint}`, {
+        ...options,
+        headers,
+        signal: controller ? controller.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+
+      // Se o Render retornar 502/503/504 durante acordar de instância, aguarda 1.5s e tenta novamente
+      if ([502, 503, 504].includes(response.status) && attempt < maxAttempts) {
+        await sleep(1500);
+        continue;
+      }
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const err = new Error(data.error || `Erro HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
+      }
+      return data;
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastErr = err;
+      if (err.status && ![502, 503, 504].includes(err.status)) {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        await sleep(1200);
+      }
     }
-    return data;
-  } catch (err) {
-    if (timer) clearTimeout(timer);
-    throw err;
   }
+  throw lastErr;
 }
 
 function isNetworkFailure(err) {
   if (!err) return false;
-  if (err.status) return false; // Veio resposta HTTP da API (ex: 401 senha incorreta)
+  if (err.status && ![502, 503, 504].includes(err.status)) return false;
   return true;
 }
 
-// ============================================================================
-// Fallback Offline (caso o app rode isolado no celular sem API conectada)
-// ============================================================================
 async function ensureOfflineUsers() {
   const raw = await AsyncStorage.getItem(OFFLINE_USERS_KEY);
   let users = raw ? JSON.parse(raw) : [];
@@ -103,7 +124,7 @@ async function ensureOfflineUsers() {
     users.unshift({
       id: 'admin-local-1',
       name: 'Administrador (Offline)',
-      email: 'admin@krr.com',
+      email: 'admin@krr.local',
       passwordPlain: 'admin123',
       role: 'admin',
       active: true,
@@ -114,7 +135,22 @@ async function ensureOfflineUsers() {
   return users;
 }
 
+async function getOfflineSettings() {
+  const raw = await AsyncStorage.getItem(OFFLINE_SETTINGS_KEY);
+  return raw
+    ? JSON.parse(raw)
+    : { allowAccountantCertificate: false, defaultPaymentDays: 15 };
+}
+
 export const api = {
+  async pingServer() {
+    try {
+      return await request('/health', { timeoutMs: 8000, retries: 1 });
+    } catch (_err) {
+      return null;
+    }
+  },
+
   // AUTH
   async login(email, password) {
     try {
@@ -134,9 +170,56 @@ export const api = {
       if (!found.active) throw new Error('Acesso desativado.');
       const fakeToken = `offline-token:${found.id}`;
       await setStoredToken(fakeToken);
+      const settings = await getOfflineSettings();
       return {
         token: fakeToken,
         user: { id: found.id, name: found.name, email: found.email, role: found.role },
+        settings,
+        dbStatus: { mode: 'offline_device', mongoConnected: false, uriConfigured: false },
+      };
+    }
+  },
+
+  async loginAsDemoRole(role) {
+    try {
+      const res = await request('/auth/demo-role', {
+        method: 'POST',
+        body: JSON.stringify({ role }),
+      });
+      await setStoredToken(res.token);
+      return res;
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const roleNames = {
+        admin: 'Visualização: Admin / Dono',
+        fiscal: 'Visualização: Resp. Empresa (Financeiro)',
+        manager: 'Visualização: Chefe da Reforma',
+        assistant: 'Visualização: Assistente da Reforma',
+        accountant: 'Visualização: Contador (DANFE)',
+      };
+      const users = await ensureOfflineUsers();
+      const email = `preview.${role}@krr.local`;
+      let found = users.find((u) => u.email === email);
+      if (!found) {
+        found = {
+          id: `demo-${role}`,
+          name: roleNames[role] || role,
+          email,
+          role,
+          active: true,
+          isDemoPreview: true,
+          createdAt: new Date().toISOString(),
+        };
+        users.push(found);
+        await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(users));
+      }
+      const fakeToken = `offline-token:${found.id}`;
+      await setStoredToken(fakeToken);
+      const settings = await getOfflineSettings();
+      return {
+        token: fakeToken,
+        user: { ...found, isDemoPreview: true },
+        settings,
         dbStatus: { mode: 'offline_device', mongoConnected: false, uriConfigured: false },
       };
     }
@@ -153,8 +236,16 @@ export const api = {
       const users = await ensureOfflineUsers();
       const found = users.find((u) => u.id === id);
       if (!found) throw new Error('Sessão inválida');
+      const settings = await getOfflineSettings();
       return {
-        user: { id: found.id, name: found.name, email: found.email, role: found.role },
+        user: {
+          id: found.id,
+          name: found.name,
+          email: found.email,
+          role: found.role,
+          isDemoPreview: Boolean(found.isDemoPreview),
+        },
+        settings,
         dbStatus: { mode: 'offline_device', mongoConnected: false, uriConfigured: false },
       };
     }
@@ -180,14 +271,14 @@ export const api = {
     }
   },
 
-  // ACCOUNTANTS (ADMIN)
+  // TEAM & ROLES
   async listTeam() {
     try {
       return await request('/users/team');
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       const users = await ensureOfflineUsers();
-      return users;
+      return users.filter((u) => !String(u.email || '').endsWith('@krr.local') || u.id === 'admin-local-1');
     }
   },
 
@@ -251,75 +342,6 @@ export const api = {
     }
   },
 
-  async listAccountants() {
-    try {
-      return await request('/users/accountants');
-    } catch (err) {
-      if (!isNetworkFailure(err)) throw err;
-      const users = await ensureOfflineUsers();
-      return users.filter((u) => u.role === 'accountant');
-    }
-  },
-
-  async createAccountant({ name, email, password }) {
-    try {
-      return await request('/users/accountants', {
-        method: 'POST',
-        body: JSON.stringify({ name, email, password }),
-      });
-    } catch (err) {
-      if (!isNetworkFailure(err)) throw err;
-      const users = await ensureOfflineUsers();
-      const norm = String(email).toLowerCase().trim();
-      if (users.some((u) => u.email === norm)) {
-        throw new Error('Já existe um usuário com este e-mail.');
-      }
-      const created = {
-        id: `acc-${Date.now()}`,
-        name: String(name).trim(),
-        email: norm,
-        passwordPlain: password,
-        role: 'accountant',
-        active: true,
-        createdAt: new Date().toISOString(),
-      };
-      users.push(created);
-      await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(users));
-      return created;
-    }
-  },
-
-  async updateAccountant(id, payload) {
-    try {
-      return await request(`/users/accountants/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      if (!isNetworkFailure(err)) throw err;
-      const users = await ensureOfflineUsers();
-      const idx = users.findIndex((u) => u.id === id);
-      if (idx === -1) throw new Error('Contador não encontrado.');
-      if (payload.active !== undefined) users[idx].active = payload.active;
-      if (payload.name !== undefined) users[idx].name = payload.name;
-      if (payload.newPassword) users[idx].passwordPlain = payload.newPassword;
-      await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(users));
-      return users[idx];
-    }
-  },
-
-  async deleteAccountant(id) {
-    try {
-      return await request(`/users/accountants/${id}`, { method: 'DELETE' });
-    } catch (err) {
-      if (!isNetworkFailure(err)) throw err;
-      const users = await ensureOfflineUsers();
-      const filtered = users.filter((u) => u.id !== id);
-      await AsyncStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(filtered));
-      return { success: true };
-    }
-  },
-
   // SERVICES
   async listServices() {
     try {
@@ -328,41 +350,133 @@ export const api = {
       if (!isNetworkFailure(err)) throw err;
       const raw = await AsyncStorage.getItem(OFFLINE_SERVICES_KEY);
       const list = raw ? JSON.parse(raw) : [];
-      return list.map((s, idx) => ({
-        ...s,
-        id: s.id || s._id || s.data || String(idx),
-        ss: s.ss || s.ordem || '',
-        ordem: s.ordem || s.ss || '',
-      }));
+      return list.sort((a, b) => new Date(b.data || 0) - new Date(a.data || 0));
     }
   },
 
-  async createService(serviceData) {
+  async getServicePhotos(id) {
+    try {
+      return await request(`/services/${encodeURIComponent(id)}/photos`);
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const list = await this.listServices();
+      const found = list.find((s) => s.id === id || s.data === id);
+      return {
+        id,
+        fotoPreview: found?.fotoPreview || '',
+        fotosCaminhao: Array.isArray(found?.fotosCaminhao) ? found.fotosCaminhao : [],
+      };
+    }
+  },
+
+  async getInvoiceFile(serviceId, invoiceId) {
+    try {
+      return await request(
+        `/services/${encodeURIComponent(serviceId)}/invoices/${encodeURIComponent(invoiceId)}`
+      );
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const list = await this.listServices();
+      const found = list.find((s) => s.id === serviceId || s.data === serviceId);
+      const inv = (found?.notasFiscais || []).find((i) => i.id === invoiceId);
+      if (!inv) throw new Error('Arquivo da NF não encontrado.');
+      return inv;
+    }
+  },
+
+  async createService(payload) {
     try {
       return await request('/services', {
         method: 'POST',
-        body: JSON.stringify(serviceData),
+        body: JSON.stringify(payload),
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       const list = await this.listServices();
-      const numVal = Number(serviceData.valor) || 0;
-      const newSvc = {
-        ...serviceData,
+      const val = Number(payload.valor) || 0;
+      const created = {
         id: `svc-${Date.now()}`,
-        ss: serviceData.ss || serviceData.ordem || '',
-        ordem: serviceData.ss || serviceData.ordem || '',
-        valor: numVal,
-        valorPendente:
-          serviceData.valorPendente !== undefined ? serviceData.valorPendente : numVal <= 0,
-        status: serviceData.status || 'Não Lançado',
-        nfEmitida: Boolean(serviceData.nfEmitida),
-        numeroNf: serviceData.numeroNf || '',
-        data: serviceData.data || new Date().toISOString(),
+        ss: String(payload.ss || payload.ordem || '').trim(),
+        ordem: String(payload.ss || payload.ordem || '').trim(),
+        chassi: String(payload.chassi || '').trim(),
+        placa: String(payload.placa || '').toUpperCase().trim(),
+        modelo: String(payload.modelo || '').trim(),
+        vin: String(payload.vin || '').toUpperCase().trim(),
+        cliente: String(payload.cliente || '').trim(),
+        cnpjCliente: String(payload.cnpjCliente || '').trim(),
+        descricao: String(payload.descricao || payload.servicoRealizado || '').trim(),
+        servicoRealizado: String(payload.servicoRealizado || payload.descricao || '').trim(),
+        valor: val,
+        valorPendente: val <= 0,
+        workflowStatus: payload.workflowStatus || 'em_servico',
+        status: payload.status || 'Em Serviço',
+        nfEmitida: Boolean(payload.nfEmitida),
+        numeroNf: payload.numeroNf || '',
+        pagamentoStatus: payload.nfEmitida ? 'a_receber' : 'aguardando_nf',
+        notasFiscais: Array.isArray(payload.notasFiscais) ? payload.notasFiscais : [],
+        data: payload.data || new Date().toISOString(),
+        origemCadastro: payload.origemCadastro || 'manual',
+        fotoPreview: payload.fotoPreview || '',
+        fotosCaminhao: Array.isArray(payload.fotosCaminhao) ? payload.fotosCaminhao : [],
       };
-      const updated = [newSvc, ...list];
-      await AsyncStorage.setItem(OFFLINE_SERVICES_KEY, JSON.stringify(updated));
-      return newSvc;
+      list.unshift(created);
+      await AsyncStorage.setItem(OFFLINE_SERVICES_KEY, JSON.stringify(list));
+      return created;
+    }
+  },
+
+  async importSingleInvoice(payload) {
+    try {
+      return await request('/services/import-invoice', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 45000,
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const emissao = payload.dataEmissaoNf ? new Date(payload.dataEmissaoNf) : new Date();
+      const prev = new Date(emissao.getTime() + 15 * 86400000).toISOString();
+      const inv = {
+        id: `nf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        numeroNf: payload.numeroNf || '',
+        nomeArquivo: payload.nomeArquivo || 'Nota_Fiscal.pdf',
+        tipoArquivo: payload.tipoArquivo || 'application/pdf',
+        urlArquivo: payload.urlArquivo,
+        valorNf: Number(payload.valor) || 0,
+        observacao: payload.observacao || '',
+        enviadoEm: emissao.toISOString(),
+      };
+      if (payload.serviceId) {
+        const list = await this.listServices();
+        const found = list.find((s) => s.id === payload.serviceId);
+        const existing = Array.isArray(found?.notasFiscais) ? found.notasFiscais : [];
+        return this.updateService(payload.serviceId, {
+          notasFiscais: [inv, ...existing],
+          nfEmitida: true,
+          numeroNf: inv.numeroNf || found?.numeroNf || '',
+          dataEmissaoNf: emissao.toISOString(),
+          dataPrevisaoRecebimento: prev,
+          pagamentoStatus: payload.pagamentoStatus || 'a_receber',
+          workflowStatus: 'nota_emitida',
+          status: 'Nota Emitida (Aguardando Envio)',
+        });
+      }
+      return this.createService({
+        ...payload,
+        ss: payload.ss || `NF-${payload.numeroNf || Date.now().toString().slice(-4)}`,
+        chassi: payload.chassi || payload.placa || `NF-${payload.numeroNf || 'AVULSA'}`,
+        nfEmitida: true,
+        notasFiscais: [inv],
+        data: emissao.toISOString(),
+        dataEmissaoNf: emissao.toISOString(),
+        dataPrevisaoRecebimento: prev,
+        pagamentoStatus: payload.pagamentoStatus || 'a_receber',
+        workflowStatus: payload.pagamentoStatus === 'recebido' ? 'concluido_enviado' : 'nota_emitida',
+        status:
+          payload.pagamentoStatus === 'recebido'
+            ? 'Concluído / Enviado'
+            : 'Nota Emitida (Aguardando Envio)',
+      });
     }
   },
 
@@ -391,15 +505,15 @@ export const api = {
     }
   },
 
-  async setServiceValue(id, valor, status) {
+  async setServiceValue(id, valor, workflowStatus) {
     try {
       return await request(`/services/${encodeURIComponent(id)}/value`, {
         method: 'PATCH',
-        body: JSON.stringify({ valor, status }),
+        body: JSON.stringify({ valor, workflowStatus }),
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
-      return this.updateService(id, { valor, ...(status ? { status } : {}) });
+      return this.updateService(id, { valor, ...(workflowStatus ? { workflowStatus } : {}) });
     }
   },
 
@@ -408,6 +522,7 @@ export const api = {
       return await request(`/services/${encodeURIComponent(id)}/photos`, {
         method: 'PATCH',
         body: JSON.stringify({ fotosCaminhao }),
+        timeoutMs: 45000,
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
@@ -443,21 +558,28 @@ export const api = {
       return await request(`/services/${encodeURIComponent(id)}/invoices`, {
         method: 'POST',
         body: JSON.stringify(invoicePayload),
+        timeoutMs: 45000,
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       const service = (await this.listServices()).find((s) => s.id === id || s.data === id);
-      const existing = Array.isArray(service?.notasFiscais) ? service.notasFiscais : [];
+      let existing = Array.isArray(service?.notasFiscais) ? [...service.notasFiscais] : [];
+      if (invoicePayload.replaceInvoiceId) {
+        existing = existing.filter((i) => i.id !== invoicePayload.replaceInvoiceId);
+      }
+      const now = new Date();
       const newInv = {
         id: `nf-${Date.now()}`,
         ...invoicePayload,
-        enviadoEm: new Date().toISOString(),
+        enviadoEm: now.toISOString(),
       };
-      const updatedInvoices = [newInv, ...existing];
       return this.updateService(id, {
-        notasFiscais: updatedInvoices,
+        notasFiscais: [newInv, ...existing],
         nfEmitida: true,
         numeroNf: invoicePayload.numeroNf || service?.numeroNf || '',
+        dataEmissaoNf: now.toISOString(),
+        dataPrevisaoRecebimento: new Date(now.getTime() + 15 * 86400000).toISOString(),
+        pagamentoStatus: 'a_receber',
         workflowStatus: 'nota_emitida',
         status: 'Nota Emitida (Aguardando Envio)',
       });
@@ -466,9 +588,10 @@ export const api = {
 
   async removeInvoice(id, invoiceId) {
     try {
-      return await request(`/services/${encodeURIComponent(id)}/invoices/${encodeURIComponent(invoiceId)}`, {
-        method: 'DELETE',
-      });
+      return await request(
+        `/services/${encodeURIComponent(id)}/invoices/${encodeURIComponent(invoiceId)}`,
+        { method: 'DELETE' }
+      );
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       const service = (await this.listServices()).find((s) => s.id === id || s.data === id);
@@ -481,19 +604,43 @@ export const api = {
     }
   },
 
-  async updateServiceNf(id, { nfEmitida, numeroNf, status, workflowStatus }) {
+  async updateServiceNf(id, { nfEmitida, numeroNf, dataEmissaoNf, workflowStatus }) {
     try {
       return await request(`/services/${encodeURIComponent(id)}/nf`, {
         method: 'PATCH',
-        body: JSON.stringify({ nfEmitida, numeroNf, status, workflowStatus }),
+        body: JSON.stringify({ nfEmitida, numeroNf, dataEmissaoNf, workflowStatus }),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const now = new Date();
+      return this.updateService(id, {
+        nfEmitida,
+        numeroNf,
+        dataEmissaoNf: nfEmitida ? now.toISOString() : null,
+        dataPrevisaoRecebimento: nfEmitida
+          ? new Date(now.getTime() + 15 * 86400000).toISOString()
+          : null,
+        pagamentoStatus: nfEmitida ? 'a_receber' : 'aguardando_nf',
+        status: nfEmitida ? 'Nota Emitida (Aguardando Envio)' : 'Em Serviço',
+        workflowStatus: workflowStatus || (nfEmitida ? 'nota_emitida' : 'em_servico'),
+      });
+    }
+  },
+
+  async updateServicePayment(id, payload) {
+    try {
+      return await request(`/services/${encodeURIComponent(id)}/payment`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       return this.updateService(id, {
-        nfEmitida,
-        numeroNf,
-        status: status || (nfEmitida ? 'Nota Emitida (Aguardando Envio)' : undefined),
-        workflowStatus: workflowStatus || (nfEmitida ? 'nota_emitida' : undefined),
+        ...payload,
+        dataRecebimento:
+          payload.pagamentoStatus === 'recebido'
+            ? payload.dataRecebimento || new Date().toISOString()
+            : null,
       });
     }
   },
@@ -510,18 +657,83 @@ export const api = {
     }
   },
 
+  // EXPENSES (GASTOS DA EMPRESA)
+  async listExpenses() {
+    try {
+      return await request('/expenses');
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const raw = await AsyncStorage.getItem(OFFLINE_EXPENSES_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return list.sort((a, b) => new Date(b.data || 0) - new Date(a.data || 0));
+    }
+  },
+
+  async createExpense(payload) {
+    try {
+      return await request('/expenses', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const list = await this.listExpenses();
+      const item = {
+        id: `exp-${Date.now()}`,
+        descricao: String(payload.descricao || '').trim(),
+        categoria: payload.categoria || 'Peças / Insumos',
+        valor: Number(payload.valor) || 0,
+        data: payload.data || new Date().toISOString(),
+        statusPagamento: payload.statusPagamento || 'pago',
+        fornecedor: payload.fornecedor || '',
+        observacao: payload.observacao || '',
+      };
+      list.unshift(item);
+      await AsyncStorage.setItem(OFFLINE_EXPENSES_KEY, JSON.stringify(list));
+      return item;
+    }
+  },
+
+  async updateExpense(id, payload) {
+    try {
+      return await request(`/expenses/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const list = await this.listExpenses();
+      const idx = list.findIndex((e) => e.id === id);
+      if (idx === -1) throw new Error('Gasto não encontrado.');
+      list[idx] = { ...list[idx], ...payload };
+      await AsyncStorage.setItem(OFFLINE_EXPENSES_KEY, JSON.stringify(list));
+      return list[idx];
+    }
+  },
+
+  async deleteExpense(id) {
+    try {
+      return await request(`/expenses/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const list = await this.listExpenses();
+      const filtered = list.filter((e) => e.id !== id);
+      await AsyncStorage.setItem(OFFLINE_EXPENSES_KEY, JSON.stringify(filtered));
+      return { success: true };
+    }
+  },
+
   // OCR DE FOTO DA ORDEM DE SERVIÇO (SS)
   async scanServiceOrderPhoto(imageBase64) {
     try {
       const res = await request('/ocr/ss', {
         method: 'POST',
         body: JSON.stringify({ imageBase64 }),
-        timeoutMs: 60000,
+        timeoutMs: 65000,
       });
       return res.extracted;
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
-      // Fallback OCR no cliente usando tesseract.js no navegador
       const Tesseract = require('tesseract.js');
       const dataUrl = String(imageBase64).startsWith('data:')
         ? imageBase64
@@ -536,16 +748,41 @@ export const api = {
     }
   },
 
-  // DIGITAL CERTIFICATE
+  // DIGITAL CERTIFICATE & SETTINGS
+  async getCertificateSettings() {
+    try {
+      return await request('/certificates/settings');
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      return getOfflineSettings();
+    }
+  },
+
+  async updateCertificateSettings(payload) {
+    try {
+      return await request('/certificates/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const current = await getOfflineSettings();
+      const next = { ...current, ...payload };
+      await AsyncStorage.setItem(OFFLINE_SETTINGS_KEY, JSON.stringify(next));
+      return next;
+    }
+  },
+
   async getCertificateInfo() {
     try {
       return await request('/certificates/info');
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       const raw = await AsyncStorage.getItem(OFFLINE_CERT_KEY);
-      if (!raw) return { hasCertificate: false, certificate: null };
+      const settings = await getOfflineSettings();
+      if (!raw) return { hasCertificate: false, certificate: null, settings };
       const cert = JSON.parse(raw);
-      return { hasCertificate: true, certificate: cert };
+      return { hasCertificate: true, certificate: cert, settings };
     }
   },
 
@@ -554,6 +791,7 @@ export const api = {
       return await request('/certificates', {
         method: 'POST',
         body: JSON.stringify(payload),
+        timeoutMs: 45000,
       });
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;

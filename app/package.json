@@ -9,7 +9,7 @@
     "web": "webpack serve --mode development --config webpack.config.js",
     "build:web": "webpack --mode production --config webpack.config.js",
     "render:build": "npm install && npm run build:web",
-    "render:start": "node server/index.js",
+    "render:start": "node --max-old-space-size=384 server/index.js",
     "lint": "eslint ."
   },
   "dependencies": {

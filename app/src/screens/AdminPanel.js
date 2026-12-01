@@ -21,6 +21,8 @@ export default function AdminPanel() {
 
   const [team, setTeam] = useState([]);
   const [certInfo, setCertInfo] = useState(null);
+  const [allowAccountantCert, setAllowAccountantCert] = useState(false);
+  const [savingCertAccess, setSavingCertAccess] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // Novo Membro da Equipe states
@@ -61,6 +63,9 @@ export default function AdminPanel() {
         api.getCertificateInfo(),
       ]);
       setTeam(teamList);
+      if (certRes?.settings) {
+        setAllowAccountantCert(Boolean(certRes.settings.allowAccountantCertificate));
+      }
       if (certRes?.certificate) {
         setCertInfo(certRes.certificate);
         setCnpjEmpresa(certRes.certificate.cnpjEmpresa || '');
@@ -399,8 +404,85 @@ export default function AdminPanel() {
       <View style={styles.sectionCard}>
         <Text style={styles.sectionTitle}>🔐 Certificado Digital (A1 - .pfx / .p12)</Text>
         <Text style={styles.sectionDesc}>
-          Suba seu Certificado Digital para deixá-lo salvo com criptografia no banco e disponível para o contador emitir a DANFE de Serviço.
+          Restrito por padrão ao Administrador e ao Dono/Responsável da Empresa. Abaixo você pode liberar ou bloquear o acesso do Contador ao certificado.
         </Text>
+
+        {/* Controle Configurável de Acesso do Contador ao Certificado Digital */}
+        <View
+          style={{
+            backgroundColor: theme.cardAlt,
+            borderWidth: 1,
+            borderColor: allowAccountantCert ? theme.warning : theme.borderStrong,
+            borderRadius: 12,
+            padding: 14,
+            marginBottom: 14,
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>
+              {allowAccountantCert
+                ? '🔓 Acesso do Contador ao Certificado: LIBERADO'
+                : '🔒 Acesso do Contador ao Certificado: BLOQUEADO (Padrão)'}
+            </Text>
+            <Text style={styles.mutedInfo}>
+              {allowAccountantCert
+                ? 'O Contador pode visualizar a senha e baixar o arquivo .pfx/.p12 para emitir notas.'
+                : 'Somente Admin e Responsável/Dono da Empresa conseguem ver ou baixar o Certificado Digital.'}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={[
+              styles.smallBtn,
+              {
+                backgroundColor: allowAccountantCert ? theme.dangerSoft : theme.primary,
+                borderColor: allowAccountantCert ? theme.danger : theme.primary,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+              },
+            ]}
+            disabled={savingCertAccess}
+            onPress={async () => {
+              setSavingCertAccess(true);
+              try {
+                const nextVal = !allowAccountantCert;
+                const res = await api.updateCertificateSettings({
+                  allowAccountantCertificate: nextVal,
+                });
+                setAllowAccountantCert(Boolean(res.allowAccountantCertificate));
+                refreshSession();
+                notify(
+                  'Permissão Atualizada',
+                  nextVal
+                    ? 'O Contador agora pode acessar o Certificado Digital.'
+                    : 'O acesso do Contador ao Certificado Digital foi bloqueado.'
+                );
+              } catch (err) {
+                notify('Erro', err.message || 'Falha ao atualizar permissão.');
+              } finally {
+                setSavingCertAccess(false);
+              }
+            }}
+          >
+            <Text
+              style={{
+                color: allowAccountantCert ? theme.danger : '#fff',
+                fontWeight: '800',
+                fontSize: 12,
+              }}
+            >
+              {savingCertAccess
+                ? 'Salvando...'
+                : allowAccountantCert
+                ? 'Bloquear p/ Contador'
+                : 'Liberar p/ Contador'}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
         {certInfo ? (
           <View style={styles.activeCertBox}>

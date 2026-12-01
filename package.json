@@ -5,8 +5,8 @@
   "description": "KRR Repairs Monorepo / Render Entrypoint",
   "scripts": {
     "render:build": "npm --prefix app install && npm --prefix app run build:web",
-    "render:start": "node app/server/index.js",
+    "render:start": "node --max-old-space-size=384 app/server/index.js",
     "build": "npm --prefix app install && npm --prefix app run build:web",
-    "start": "node app/server/index.js"
+    "start": "node --max-old-space-size=384 app/server/index.js"
   }
 }

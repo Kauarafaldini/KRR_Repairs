@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: krr-reparacoes
+    runtime: node
+    buildCommand: npm run render:build
+    startCommand: npm run render:start
+    healthCheckPath: /api/ping
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384

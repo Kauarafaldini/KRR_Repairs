@@ -12,15 +12,19 @@ import {
   Platform,
   ActivityIndicator,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { useFocusEffect } from '@react-navigation/native';
 import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import { compressImageDataUrl } from '../utils/imageCompressor';
+import { WORKFLOW_STEPS, normalizeWorkflowKey } from '../utils/workflow';
 import AnalyticsCharts from '../components/AnalyticsCharts';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
 import InvoiceManagerModal from '../components/InvoiceManagerModal';
+import BatchInvoiceImportModal from '../components/BatchInvoiceImportModal';
 
 const QUICK_SERVICES = [
   'Montagem de Cabine',
@@ -55,6 +59,9 @@ function formatBRL(val) {
 
 export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinancial }) {
   const { theme } = useTheme();
+  const { user, canSeeCompanyFinance, isAssistant } = useAuth();
+  const { width } = useWindowDimensions();
+  const isDesktop = Platform.OS === 'web' && width >= 1040;
   const styles = getStyles(theme);
 
   const [services, setServices] = useState([]);
@@ -62,9 +69,11 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [searchQuery, setSearchQuery] = useState('');
+  const [workflowFilter, setWorkflowFilter] = useState('all');
   const [onlyPendingValue, setOnlyPendingValue] = useState(false);
   const [showCharts, setShowCharts] = useState(true);
   const [showMonthPicker, setShowMonthPicker] = useState(false);
+  const [showBatchImport, setShowBatchImport] = useState(false);
 
   // Scanner OCR states
   const [scanning, setScanning] = useState(false);
@@ -138,7 +147,8 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
           descricao: extracted.descricao || '',
           valor: 0,
           valorPendente: true,
-          status: 'Não Lançado',
+          workflowStatus: 'em_servico',
+          status: 'Em Serviço',
           origemCadastro: 'foto_ocr',
           fotoPreview: extracted.fotoPreview || '',
           fotosCaminhao: [],
@@ -257,7 +267,8 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
           fotosCaminhao: attachedPhotos,
           valor: numericVal,
           valorPendente: numericVal <= 0,
-          status: 'Não Lançado',
+          workflowStatus: 'em_servico',
+          status: 'Em Serviço',
           origemCadastro: 'foto_ocr',
           fotoPreview: scanModal.fotoPreview || '',
         });
@@ -350,6 +361,9 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
   const pendingDanfeSum = pendingDanfeMonth.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);
 
   const filteredServices = monthServices.filter((s) => {
+    if (workflowFilter !== 'all' && normalizeWorkflowKey(s) !== workflowFilter) {
+      return false;
+    }
     if (onlyPendingValue && !(s.valorPendente || Number(s.valor || 0) <= 0)) {
       return false;
     }
@@ -380,7 +394,13 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
     ).length;
 
     return (
-      <View style={[styles.serviceCard, isPendingVal && { borderColor: theme.warning }]}>
+      <View
+        style={[
+          styles.serviceCard,
+          isDesktop && { flex: 1 },
+          isPendingVal && { borderColor: theme.warning },
+        ]}
+      >
         <View style={styles.serviceTopRow}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <View style={styles.ssPill}>
@@ -521,36 +541,18 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
           </TouchableOpacity>
         )}
 
-        {/* Miniaturas Antes e Depois se houver */}
+        {/* Resumo leve de Fotos Antes e Depois (arquivos pesados carregados sob demanda) */}
         {truckPhotos.length > 0 ? (
-          <View style={styles.thumbStrip}>
-            {truckPhotos.map((p, idx) => (
-              <TouchableOpacity
-                key={p.id || idx}
-                style={styles.thumbItem}
-                onPress={() => setPhotoModalService(item)}
-              >
-                <Image source={{ uri: p.url }} style={styles.thumbImg} />
-                <View
-                  style={[
-                    styles.thumbLabelBox,
-                    {
-                      backgroundColor:
-                        p.tipo === 'antes'
-                          ? 'rgba(217, 119, 6, 0.88)'
-                          : p.tipo === 'depois'
-                          ? 'rgba(5, 150, 105, 0.88)'
-                          : 'rgba(31, 99, 240, 0.88)',
-                    },
-                  ]}
-                >
-                  <Text style={styles.thumbLabelText}>
-                    {p.tipo === 'antes' ? 'ANTES' : p.tipo === 'depois' ? 'DEPOIS' : 'GERAL'}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            ))}
-          </View>
+          <TouchableOpacity
+            style={styles.workDoneBox}
+            onPress={() => setPhotoModalService(item)}
+          >
+            <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800' }}>
+              📸 {truckPhotos.length} foto(s) registrada(s) (
+              {truckPhotos.filter((p) => p.tipo === 'antes').length} Antes •{' '}
+              {truckPhotos.filter((p) => p.tipo === 'depois').length} Depois) — Toque para abrir galeria
+            </Text>
+          </TouchableOpacity>
         ) : null}
 
         <View style={styles.cardActions}>
@@ -581,7 +583,7 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
             onPress={() => setPhotoModalService(item)}
           >
             <Text style={styles.photosBtnText}>
-              📸 Vincular Fotos do Caminhão ({totalPhotoCount})
+              📸 Fotos ({totalPhotoCount})
             </Text>
           </TouchableOpacity>
 
@@ -601,12 +603,14 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
             <Text style={styles.editBtnText}>Editar</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.deleteBtn}
-            onPress={() => handleDeleteService(item)}
-          >
-            <Text style={styles.deleteBtnText}>Excluir</Text>
-          </TouchableOpacity>
+          {!isAssistant ? (
+            <TouchableOpacity
+              style={styles.deleteBtn}
+              onPress={() => handleDeleteService(item)}
+            >
+              <Text style={styles.deleteBtnText}>Excluir</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </View>
     );
@@ -719,14 +723,25 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
             <Text style={styles.manualBtnText}>+ Manual</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.toggleChartsBtn}
-            onPress={() => setShowCharts((c) => !c)}
-          >
-            <Text style={styles.toggleChartsBtnText}>
-              {showCharts ? '📊 Ocultar Gráficos' : '📊 Ver Gráficos'}
-            </Text>
-          </TouchableOpacity>
+          {canSeeCompanyFinance ? (
+            <TouchableOpacity
+              style={styles.uploadPhotoBtn}
+              onPress={() => setShowBatchImport(true)}
+            >
+              <Text style={styles.uploadPhotoBtnText}>📥 Subir NFs Antigas (Lote)</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {canSeeCompanyFinance ? (
+            <TouchableOpacity
+              style={styles.toggleChartsBtn}
+              onPress={() => setShowCharts((c) => !c)}
+            >
+              <Text style={styles.toggleChartsBtnText}>
+                {showCharts ? '📊 Ocultar Gráficos' : '📊 Ver Gráficos'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </View>
 
@@ -739,8 +754,8 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
         </View>
       ) : null}
 
-      {/* Gráficos de Indicadores Rápidos */}
-      {showCharts ? (
+      {/* Gráficos de Indicadores Rápidos (visível apenas p/ Responsável da Empresa e Admin) */}
+      {canSeeCompanyFinance && showCharts ? (
         <AnalyticsCharts
           services={services}
           selectedMonth={selectedMonth}
@@ -748,15 +763,17 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
         />
       ) : null}
 
-      {/* Resumo e Filtros */}
+      {/* Resumo e Filtros por Etapa do Fluxo */}
       <View style={styles.filterBar}>
         <View style={styles.kpiGroup}>
-          <View style={styles.kpiItem}>
-            <Text style={styles.kpiLabel}>Total do Mês</Text>
-            <Text style={[styles.kpiValue, { color: theme.success }]}>
-              R$ {formatBRL(totalValue)}
-            </Text>
-          </View>
+          {canSeeCompanyFinance ? (
+            <View style={styles.kpiItem}>
+              <Text style={styles.kpiLabel}>Total do Mês</Text>
+              <Text style={[styles.kpiValue, { color: theme.success }]}>
+                R$ {formatBRL(totalValue)}
+              </Text>
+            </View>
+          ) : null}
           <View style={styles.kpiItem}>
             <Text style={styles.kpiLabel}>Serviços no Mês</Text>
             <Text style={styles.kpiValue}>{monthServices.length}</Text>
@@ -788,6 +805,43 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Chips de Filtro por Etapa do Fluxo */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+          <View style={{ flexDirection: 'row', gap: 7 }}>
+            {[
+              { key: 'all', label: `Todos (${monthServices.length})` },
+              ...WORKFLOW_STEPS.map((st) => {
+                const cnt = monthServices.filter((s) => normalizeWorkflowKey(s) === st.key).length;
+                return {
+                  key: st.key,
+                  label: `${st.icon} ${st.shortLabel} (${cnt})`,
+                };
+              }),
+            ].map((chip) => {
+              const active = workflowFilter === chip.key;
+              return (
+                <TouchableOpacity
+                  key={chip.key}
+                  style={[
+                    styles.quickChip,
+                    active && { backgroundColor: theme.primary, borderColor: theme.primary },
+                  ]}
+                  onPress={() => setWorkflowFilter(chip.key)}
+                >
+                  <Text
+                    style={[
+                      styles.quickChipText,
+                      active && { color: '#fff', fontWeight: '800' },
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ScrollView>
       </View>
     </View>
   );
@@ -795,6 +849,9 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
   return (
     <View style={styles.container}>
       <FlatList
+        key={isDesktop ? 'desktop-2cols' : 'mobile-1col'}
+        numColumns={isDesktop ? 2 : 1}
+        columnWrapperStyle={isDesktop ? { gap: 14 } : undefined}
         data={loading ? [] : filteredServices}
         renderItem={renderServiceItem}
         keyExtractor={(item, idx) => String(item.id || item._id || idx)}
@@ -832,6 +889,15 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
         service={invoiceModalService}
         onClose={() => setInvoiceModalService(null)}
         onUpdated={() => loadServices()}
+        theme={theme}
+      />
+
+      {/* Modal: Importação em Lote de Notas Antigas / Emitidas */}
+      <BatchInvoiceImportModal
+        visible={showBatchImport}
+        existingServices={services}
+        onClose={() => setShowBatchImport(false)}
+        onImported={() => loadServices()}
         theme={theme}
       />
 

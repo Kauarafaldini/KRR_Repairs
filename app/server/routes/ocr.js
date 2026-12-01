@@ -8,6 +8,9 @@ const { parseSolicitacaoServico } = require('../../src/utils/ssParser');
 let sharp = null;
 try {
   sharp = require('sharp');
+  // Limita memória nativa e threads no container de 512MB do Render para evitar OOM Kill
+  sharp.cache(false);
+  sharp.concurrency(1);
 } catch (_e) {
   sharp = null;
 }
@@ -16,6 +19,27 @@ const router = express.Router();
 const TESSDATA_CACHE = path.resolve(__dirname, '..', 'data', 'tessdata');
 
 let workerPromise = null;
+let workerIdleTimer = null;
+
+function scheduleWorkerCleanup() {
+  if (workerIdleTimer) clearTimeout(workerIdleTimer);
+  // Libera ~250MB de RAM WASM após 90s sem uso de OCR
+  workerIdleTimer = setTimeout(async () => {
+    const current = workerPromise;
+    workerPromise = null;
+    if (current) {
+      try {
+        const w = await current;
+        await w.terminate();
+      } catch (_err) {
+        // ignora erro ao encerrar worker ocioso
+      }
+    }
+  }, 90 * 1000);
+  if (typeof workerIdleTimer.unref === 'function') {
+    workerIdleTimer.unref();
+  }
+}
 
 async function getOcrWorker() {
   if (!workerPromise) {
@@ -24,54 +48,60 @@ async function getOcrWorker() {
     }
     workerPromise = Tesseract.createWorker(['eng', 'por'], 1, {
       cachePath: TESSDATA_CACHE,
-      errorHandler: () => {},
+      errorHandler: (err) => {
+        console.warn('[OCR Worker Warning]:', err?.message || err);
+      },
+    }).catch((err) => {
+      workerPromise = null;
+      throw err;
     });
   }
+  scheduleWorkerCleanup();
   return workerPromise;
 }
 
-async function buildOcrBuffers(imageBuffer) {
-  let fullBuffer = imageBuffer;
-  let headerTopBuffer = null;
-  let rightBoxBuffer = null;
+async function extractDataFromImageBuffer(imageBuffer) {
   let previewDataUrl = '';
+  const segments = [];
+  const worker = await getOcrWorker();
 
   if (sharp) {
     try {
-      const rotated = sharp(imageBuffer).rotate();
-      const meta = await rotated.metadata();
+      const meta = await sharp(imageBuffer).rotate().metadata();
       const width = meta.width || 1000;
       const height = meta.height || 1300;
 
-      // 1) Imagem principal ampliada (2400px) para textos pequenos como VIN e Número SS ficarem nítidos
-      fullBuffer = await sharp(imageBuffer)
+      // Miniatura leve para visualização no card (~15-25 KB)
+      const thumbBuffer = await sharp(imageBuffer)
         .rotate()
-        .resize({ width: 2400 })
-        .grayscale()
-        .linear(1.35, -25)
-        .sharpen({ sigma: 1.2 })
-        .png()
+        .resize({ width: 380, withoutEnlargement: true })
+        .jpeg({ quality: 62 })
         .toBuffer();
+      previewDataUrl = `data:image/jpeg;base64,${thumbBuffer.toString('base64')}`;
 
-      // 2) Recorte focado no topo da folha (SOLICITAÇÃO DE SERVIÇO + Modelo + Chassi + Placa)
+      // Processamento sequencial com liberação imediata de buffers (seguro para 512MB RAM)
       const topCropHeight = Math.round(height * 0.28);
-      headerTopBuffer = await sharp(imageBuffer)
+      let buf = await sharp(imageBuffer)
         .rotate()
         .extract({
           left: Math.round(width * 0.03),
-          top: Math.round(height * 0.06),
+          top: Math.round(height * 0.05),
           width: Math.round(width * 0.94),
           height: topCropHeight,
         })
-        .resize({ width: 2400 })
+        .resize({ width: 1600, withoutEnlargement: false })
         .grayscale()
-        .linear(1.5, -40)
-        .sharpen({ sigma: 1.4 })
-        .png()
+        .linear(1.45, -35)
+        .sharpen({ sigma: 1.2 })
+        .jpeg({ quality: 85 })
         .toBuffer();
 
-      // 3) Recorte focado na coluna direita (Número SS + VIN) sem interferência da coluna esquerda
-      rightBoxBuffer = await sharp(imageBuffer)
+      await worker.setParameters({ tessedit_pageseg_mode: '6' });
+      const topRes = await worker.recognize(buf);
+      buf = null;
+      if (topRes?.data?.text) segments.push('=== HEADER_TOP ===\n' + topRes.data.text);
+
+      buf = await sharp(imageBuffer)
         .rotate()
         .extract({
           left: Math.round(width * 0.42),
@@ -79,51 +109,43 @@ async function buildOcrBuffers(imageBuffer) {
           width: Math.round(width * 0.52),
           height: Math.round(height * 0.32),
         })
-        .resize({ width: 2000 })
+        .resize({ width: 1500, withoutEnlargement: false })
         .grayscale()
-        .linear(1.45, -35)
-        .sharpen({ sigma: 1.3 })
-        .png()
+        .linear(1.4, -30)
+        .sharpen({ sigma: 1.2 })
+        .jpeg({ quality: 85 })
         .toBuffer();
 
-      // Miniatura leve para visualização no card
-      const thumbBuffer = await sharp(imageBuffer)
+      const rightRes = await worker.recognize(buf);
+      buf = null;
+      if (rightRes?.data?.text) segments.push('=== RIGHT_COL ===\n' + rightRes.data.text);
+
+      buf = await sharp(imageBuffer)
         .rotate()
-        .resize({ width: 420, withoutEnlargement: true })
-        .jpeg({ quality: 65 })
+        .resize({ width: 1650, withoutEnlargement: false })
+        .grayscale()
+        .linear(1.3, -20)
+        .sharpen({ sigma: 1.1 })
+        .jpeg({ quality: 85 })
         .toBuffer();
-      previewDataUrl = `data:image/jpeg;base64,${thumbBuffer.toString('base64')}`;
+
+      await worker.setParameters({ tessedit_pageseg_mode: '3' });
+      const fullRes = await worker.recognize(buf);
+      buf = null;
+      if (fullRes?.data?.text) segments.push('=== FULL_PAGE ===\n' + fullRes.data.text);
     } catch (err) {
-      console.warn('[OCR] Aviso no pré-processamento sharp:', err.message);
+      console.warn('[OCR] Fallback direto devido a aviso no pré-processamento:', err.message);
+      await worker.setParameters({ tessedit_pageseg_mode: '3' });
+      const fallbackRes = await worker.recognize(imageBuffer);
+      if (fallbackRes?.data?.text) segments.push(fallbackRes.data.text);
     }
+  } else {
+    await worker.setParameters({ tessedit_pageseg_mode: '3' });
+    const fullRes = await worker.recognize(imageBuffer);
+    if (fullRes?.data?.text) segments.push(fullRes.data.text);
   }
 
-  return { fullBuffer, headerTopBuffer, rightBoxBuffer, previewDataUrl };
-}
-
-async function extractDataFromImageBuffer(imageBuffer) {
-  const { fullBuffer, headerTopBuffer, rightBoxBuffer, previewDataUrl } =
-    await buildOcrBuffers(imageBuffer);
-  const worker = await getOcrWorker();
-
-  const segments = [];
-
-  if (headerTopBuffer) {
-    await worker.setParameters({ tessedit_pageseg_mode: '6' });
-    const topRes = await worker.recognize(headerTopBuffer);
-    if (topRes?.data?.text) segments.push('=== HEADER_TOP ===\n' + topRes.data.text);
-  }
-
-  if (rightBoxBuffer) {
-    await worker.setParameters({ tessedit_pageseg_mode: '6' });
-    const rightRes = await worker.recognize(rightBoxBuffer);
-    if (rightRes?.data?.text) segments.push('=== RIGHT_COL ===\n' + rightRes.data.text);
-  }
-
-  await worker.setParameters({ tessedit_pageseg_mode: '3' });
-  const fullRes = await worker.recognize(fullBuffer);
-  if (fullRes?.data?.text) segments.push('=== FULL_PAGE ===\n' + fullRes.data.text);
-
+  scheduleWorkerCleanup();
   const combinedText = segments.join('\n');
   const parsed = parseSolicitacaoServico(combinedText);
 

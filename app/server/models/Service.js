@@ -135,6 +135,36 @@ const serviceSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    pagamentoStatus: {
+      type: String,
+      enum: ['aguardando_nf', 'a_receber', 'recebido'],
+      default: 'aguardando_nf',
+      index: true,
+    },
+    dataPrevisaoRecebimento: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    dataRecebimento: {
+      type: Date,
+      default: null,
+    },
+    observacaoPagamento: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    historicoFluxo: [
+      {
+        etapa: { type: String, default: '' },
+        statusLabel: { type: String, default: '' },
+        usuario: { type: String, default: '' },
+        cargo: { type: String, default: '' },
+        observacao: { type: String, default: '' },
+        data: { type: Date, default: Date.now },
+      },
+    ],
     data: {
       type: Date,
       default: Date.now,
@@ -142,7 +172,7 @@ const serviceSchema = new mongoose.Schema(
     },
     origemCadastro: {
       type: String,
-      enum: ['manual', 'foto_ocr'],
+      enum: ['manual', 'foto_ocr', 'importacao_lote'],
       default: 'manual',
     },
     fotoPreview: {
