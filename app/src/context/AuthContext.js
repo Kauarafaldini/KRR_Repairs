@@ -8,6 +8,7 @@ const AuthContext = createContext({
   dbStatus: null,
   loading: true,
   isAdmin: false,
+  isOwner: false,
   isManager: false,
   isAssistant: false,
   isAccountant: false,
@@ -43,10 +44,11 @@ export function AuthProvider({ children }) {
       const res = await api.getMe();
       setUser(res.user);
       if (res.settings) setSettings(res.settings);
-      if (res.dbStatus) setDbStatus(res.dbStatus);
+      setDbStatus(res.user?.role === 'admin' ? res.dbStatus || null : null);
     } catch (_err) {
       await setStoredToken(null);
       setUser(null);
+      setDbStatus(null);
     } finally {
       setLoading(false);
     }
@@ -60,7 +62,7 @@ export function AuthProvider({ children }) {
     const res = await api.login(email, password);
     setUser(res.user);
     if (res.settings) setSettings(res.settings);
-    if (res.dbStatus) setDbStatus(res.dbStatus);
+    setDbStatus(res.user?.role === 'admin' ? res.dbStatus || null : null);
     return res.user;
   };
 
@@ -68,29 +70,31 @@ export function AuthProvider({ children }) {
     const res = await api.loginAsDemoRole(role);
     setUser(res.user);
     if (res.settings) setSettings(res.settings);
-    if (res.dbStatus) setDbStatus(res.dbStatus);
+    setDbStatus(res.user?.role === 'admin' ? res.dbStatus || null : null);
     return res.user;
   };
 
   const logout = async () => {
     await setStoredToken(null);
     setUser(null);
+    setDbStatus(null);
   };
 
   const role = user?.role || '';
   const isAdmin = role === 'admin';
+  const isOwner = role === 'owner';
   const isManager = role === 'manager';
   const isAssistant = role === 'assistant';
   const isAccountant = role === 'accountant';
   const isFiscal = role === 'fiscal';
 
-  const canManageServices = isAdmin || isManager || isAssistant || isFiscal;
-  // Apenas o Responsável da Empresa ('fiscal') e o Admin/Dono ('admin') veem Financeiro Real (D+15) e Gastos!
-  const canSeeCompanyFinance = isAdmin || isFiscal;
-  // O Contador vê apenas o Portal de Faturamento DANFE (sem gastos e sem saldo bancário da empresa)
-  const canSeeAccountantPortal = isAccountant;
+  const canManageServices = isAdmin || isOwner || isManager || isAssistant || isFiscal;
+  // Apenas o Dono / Responsável da Empresa ('owner') e o Admin ('admin') veem Financeiro (D+15 & Gastos)!
+  const canSeeCompanyFinance = isOwner || isAdmin;
+  // O Contador e o Resp. Fiscal veem o Portal de Emissão de DANFE (sem gastos privados da empresa)
+  const canSeeAccountantPortal = isAccountant || isFiscal;
   const canAccessCertificate =
-    isAdmin || isFiscal || (isAccountant && Boolean(settings?.allowAccountantCertificate));
+    isAdmin || isOwner || (isAccountant && Boolean(settings?.allowAccountantCertificate));
 
   return (
     <AuthContext.Provider
@@ -100,6 +104,7 @@ export function AuthProvider({ children }) {
         dbStatus,
         loading,
         isAdmin,
+        isOwner,
         isManager,
         isAssistant,
         isAccountant,

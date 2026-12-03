@@ -27,6 +27,14 @@ const WORKFLOW_PERMISSIONS_BY_ROLE = {
     'nota_emitida',
     'concluido_enviado',
   ],
+  owner: [
+    'em_servico',
+    'finalizado_aguardando_liberacao',
+    'liberado_faturamento',
+    'com_contador',
+    'nota_emitida',
+    'concluido_enviado',
+  ],
   manager: [
     'em_servico',
     'finalizado_aguardando_liberacao',
@@ -123,8 +131,8 @@ router.get('/:id/invoices/:invoiceId', async (req, res) => {
   }
 });
 
-// 5. CRIAR ORDEM DE SERVIÇO (Admin, Chefe, Assistente e Resp. Empresa)
-router.post('/', requireRole(['manager', 'assistant', 'fiscal']), async (req, res) => {
+// 5. CRIAR ORDEM DE SERVIÇO (Admin, Dono, Chefe, Assistente e Fiscal)
+router.post('/', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async (req, res) => {
   try {
     const body = req.body || {};
     const ss = String(body.ss || body.ordem || '').trim();
@@ -178,7 +186,7 @@ router.post('/', requireRole(['manager', 'assistant', 'fiscal']), async (req, re
 });
 
 // 6. IMPORTAÇÃO EM LOTE / NOTAS ANTIGAS JÁ EMITIDAS
-router.post('/import-invoice', requireRole(['fiscal', 'accountant']), async (req, res) => {
+router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), async (req, res) => {
   try {
     const body = req.body || {};
     const {
@@ -308,8 +316,8 @@ router.post('/import-invoice', requireRole(['fiscal', 'accountant']), async (req
   }
 });
 
-// 7. ATUALIZAR DADOS DA SS (Admin, Chefe, Assistente e Resp. Empresa)
-router.put('/:id', requireRole(['manager', 'assistant', 'fiscal']), async (req, res) => {
+// 7. ATUALIZAR DADOS DA SS (Admin, Dono, Chefe, Assistente e Fiscal)
+router.put('/:id', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async (req, res) => {
   try {
     const body = req.body || {};
     const updates = { ...body };
@@ -353,7 +361,7 @@ router.put('/:id', requireRole(['manager', 'assistant', 'fiscal']), async (req, 
   }
 });
 
-router.patch('/:id/value', requireRole(['manager', 'assistant', 'fiscal']), async (req, res) => {
+router.patch('/:id/value', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async (req, res) => {
   try {
     const numVal = Number(req.body?.valor);
     if (Number.isNaN(numVal) || numVal < 0) {
@@ -379,7 +387,7 @@ router.patch('/:id/value', requireRole(['manager', 'assistant', 'fiscal']), asyn
   }
 });
 
-router.patch('/:id/photos', requireRole(['manager', 'assistant', 'fiscal']), async (req, res) => {
+router.patch('/:id/photos', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async (req, res) => {
   try {
     const fotosCaminhao = Array.isArray(req.body?.fotosCaminhao) ? req.body.fotosCaminhao : [];
     const updated = await store.updateService(req.params.id, { fotosCaminhao }, { stripMedia: false });
@@ -442,8 +450,8 @@ router.patch('/:id/workflow', async (req, res) => {
   }
 });
 
-// 9. UPLOAD / SUBSTITUIÇÃO DE NOTA FISCAL (Apenas Contador, Admin e Resp. Empresa)
-router.post('/:id/invoices', requireRole(['accountant', 'fiscal']), async (req, res) => {
+// 9. UPLOAD / SUBSTITUIÇÃO DE NOTA FISCAL (Dono, Contador, Fiscal e Admin)
+router.post('/:id/invoices', requireRole(['owner', 'accountant', 'fiscal']), async (req, res) => {
   try {
     const {
       numeroNf,
@@ -522,8 +530,8 @@ router.post('/:id/invoices', requireRole(['accountant', 'fiscal']), async (req, 
   }
 });
 
-// 10. REMOVER NOTA FISCAL ANEXADA (Restrito a Admin, Resp. Empresa e Contador antes da conclusão)
-router.delete('/:id/invoices/:invoiceId', requireRole(['accountant', 'fiscal']), async (req, res) => {
+// 10. REMOVER NOTA FISCAL ANEXADA (Dono, Fiscal, Admin e Contador antes da conclusão)
+router.delete('/:id/invoices/:invoiceId', requireRole(['owner', 'accountant', 'fiscal']), async (req, res) => {
   try {
     const service = await store.findServiceById(req.params.id, { stripMedia: false });
     if (!service) {
@@ -562,8 +570,8 @@ router.delete('/:id/invoices/:invoiceId', requireRole(['accountant', 'fiscal']),
   }
 });
 
-// 11. ATUALIZAÇÃO DE STATUS FISCAL (Apenas Contador, Admin e Resp. Empresa)
-router.patch('/:id/nf', requireRole(['accountant', 'fiscal']), async (req, res) => {
+// 11. ATUALIZAÇÃO DE STATUS FISCAL (Dono, Contador, Fiscal e Admin)
+router.patch('/:id/nf', requireRole(['owner', 'accountant', 'fiscal']), async (req, res) => {
   try {
     const { nfEmitida, numeroNf, dataEmissaoNf, workflowStatus } = req.body || {};
     const emissaoDate = nfEmitida
@@ -600,8 +608,8 @@ router.patch('/:id/nf', requireRole(['accountant', 'fiscal']), async (req, res) 
   }
 });
 
-// 12. CONTROLE DE RECEBIMENTO FINANCEIRO D+15 (Exclusivo Admin e Responsável da Empresa 'fiscal')
-router.patch('/:id/payment', requireRole(['fiscal']), async (req, res) => {
+// 12. CONTROLE DE RECEBIMENTO FINANCEIRO D+15 (Exclusivo Dono da Empresa 'owner' e Admin)
+router.patch('/:id/payment', requireRole(['owner']), async (req, res) => {
   try {
     const { pagamentoStatus, dataPrevisaoRecebimento, dataRecebimento, observacaoPagamento } =
       req.body || {};
@@ -634,8 +642,8 @@ router.patch('/:id/payment', requireRole(['fiscal']), async (req, res) => {
   }
 });
 
-// 13. EXCLUIR SERVIÇO (Apenas Admin, Chefe e Resp. Empresa)
-router.delete('/:id', requireRole(['manager', 'fiscal']), async (req, res) => {
+// 13. EXCLUIR SERVIÇO (Apenas Admin, Dono e Chefe)
+router.delete('/:id', requireRole(['owner', 'manager']), async (req, res) => {
   try {
     const ok = await store.deleteService(req.params.id);
     if (!ok) {

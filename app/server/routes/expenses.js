@@ -4,8 +4,8 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
-// Apenas o Responsável da Empresa ('fiscal') e o Admin/Dono ('admin') têm acesso aos Gastos/Financeiro da empresa
-router.use(requireAuth, requireRole(['fiscal']));
+// Apenas o Dono / Responsável da Empresa ('owner') e o Admin ('admin') têm acesso aos Gastos/Financeiro da empresa
+router.use(requireAuth, requireRole(['owner']));
 
 router.get('/', async (_req, res) => {
   try {

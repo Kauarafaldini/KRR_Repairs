@@ -8,12 +8,17 @@ const router = express.Router();
 
 const DEMO_ROLES = {
   admin: {
-    name: 'Visualização: Admin / Dono',
+    name: 'Visualização: Administrador (Sistema)',
     email: 'preview.admin@krr.local',
     role: 'admin',
   },
+  owner: {
+    name: 'Visualização: Dono / Resp. Empresa',
+    email: 'preview.owner@krr.local',
+    role: 'owner',
+  },
   fiscal: {
-    name: 'Visualização: Resp. Empresa (Financeiro)',
+    name: 'Visualização: Responsável Fiscal',
     email: 'preview.fiscal@krr.local',
     role: 'fiscal',
   },
@@ -68,7 +73,7 @@ router.post('/login', async (req, res) => {
         role: user.role,
       },
       settings,
-      dbStatus: getDbStatus(),
+      dbStatus: user.role === 'admin' ? getDbStatus() : null,
     });
   } catch (err) {
     return res.status(500).json({ error: 'Erro interno no login: ' + err.message });
@@ -115,7 +120,7 @@ router.post('/demo-role', async (req, res) => {
         isDemoPreview: true,
       },
       settings,
-      dbStatus: getDbStatus(),
+      dbStatus: user.role === 'admin' ? getDbStatus() : null,
     });
   } catch (err) {
     return res.status(500).json({ error: 'Erro ao iniciar visualização de cargo: ' + err.message });
@@ -130,7 +135,7 @@ router.get('/me', requireAuth, async (req, res) => {
   return res.json({
     user: req.user,
     settings,
-    dbStatus: getDbStatus(),
+    dbStatus: req.user.role === 'admin' ? getDbStatus() : null,
   });
 });
 

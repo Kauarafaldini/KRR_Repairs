@@ -9,8 +9,8 @@ router.use(requireAuth);
 
 async function checkCertificateAccess(user) {
   if (!user) return { allowed: false, reason: 'Não autenticado.' };
-  // Admin e Responsável/Dono da Empresa ('fiscal') sempre possuem acesso
-  if (user.role === 'admin' || user.role === 'fiscal') {
+  // Admin (criador) e Dono / Responsável da Empresa ('owner') sempre possuem acesso
+  if (user.role === 'admin' || user.role === 'owner') {
     return { allowed: true };
   }
   // Contador só possui acesso se o Admin habilitou explicitamente nas configurações
@@ -103,10 +103,10 @@ router.get('/info', async (req, res) => {
 
 router.post('/', async (req, res) => {
   try {
-    // Apenas Admin e Responsável/Dono da Empresa podem enviar/atualizar o Certificado Digital
-    if (req.user.role !== 'admin' && req.user.role !== 'fiscal') {
+    // Apenas Admin e Dono / Responsável da Empresa podem enviar/atualizar o Certificado Digital
+    if (req.user.role !== 'admin' && req.user.role !== 'owner') {
       return res.status(403).json({
-        error: 'Apenas o Administrador ou Dono/Responsável da empresa pode enviar o Certificado Digital.',
+        error: 'Apenas o Administrador ou Dono da empresa pode enviar o Certificado Digital.',
       });
     }
 

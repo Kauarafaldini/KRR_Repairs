@@ -294,7 +294,7 @@ export default function InvoiceManagerModal({ visible, service, onClose, onUpdat
               <Text style={styles.sectionDesc}>
                 • <Text style={{ fontWeight: '700' }}>Chefe / Assistente:</Text> Em Serviço → Finalizado → Liberado p/ Faturamento{'\n'}
                 • <Text style={{ fontWeight: '700' }}>Contador:</Text> Em Faturamento → Anexar/Substituir NF (Nota Emitida){'\n'}
-                • <Text style={{ fontWeight: '700' }}>Resp. Empresa / Admin:</Text> Concluído & Enviado
+                • <Text style={{ fontWeight: '700' }}>Dono / Resp. Fiscal / Admin:</Text> Concluído & Enviado
               </Text>
 
               <View style={styles.workflowGrid}>
@@ -600,7 +600,7 @@ export default function InvoiceManagerModal({ visible, service, onClose, onUpdat
             ) : (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyText}>
-                  🔒 Somente o Contador, Responsável da Empresa ou Administrador podem anexar ou substituir arquivos de Nota Fiscal. Você pode visualizar e compartilhar as notas já emitidas acima.
+                  🔒 Somente o Contador, Responsável Fiscal, Dono da Empresa ou Administrador podem anexar ou substituir arquivos de Nota Fiscal. Você pode visualizar e compartilhar as notas já emitidas acima.
                 </Text>
               </View>
             )}

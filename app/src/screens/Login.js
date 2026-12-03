@@ -17,8 +17,9 @@ import { api, getApiBaseUrl, setApiBaseUrl } from '../services/api';
 import { ROLES_META } from '../utils/workflow';
 
 const QUICK_ROLES = [
-  { key: 'admin', icon: '👑', title: 'Admin / Dono', sub: 'Controle total + Config Certificado' },
-  { key: 'fiscal', icon: '🏢', title: 'Resp. Empresa', sub: 'Financeiro D+15 + Aba de Gastos' },
+  { key: 'admin', icon: '⚙️', title: 'Administrador (Sistema)', sub: 'Criador do app/site, equipe e configurações' },
+  { key: 'owner', icon: '👑', title: 'Dono / Resp. Empresa', sub: 'Financeiro (D+15), Gastos, Certificado e Gestão' },
+  { key: 'fiscal', icon: '🧾', title: 'Responsável Fiscal', sub: 'Conferência e envio final de Notas Fiscais' },
   { key: 'manager', icon: '🔨', title: 'Chefe da Reforma', sub: 'Serviços, Fotos e Liberação NF' },
   { key: 'assistant', icon: '📋', title: 'Assistente', sub: 'Cadastro de SS e Fotos' },
   { key: 'accountant', icon: '👨‍💼', title: 'Contador', sub: 'Portal DANFE e Anexar NF' },

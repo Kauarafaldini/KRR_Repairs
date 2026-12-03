@@ -252,7 +252,7 @@ export default function AdminPanel() {
       <View style={styles.sectionCard}>
         <Text style={styles.sectionTitle}>👥 Equipe, Cargos & Acessos</Text>
         <Text style={styles.sectionDesc}>
-          Defina quem é o Chefe da Reforma, Assistente, Contador e Responsável Fiscal da empresa.
+          Defina os acessos separados para o Dono da Empresa, Responsável Fiscal, Chefe da Reforma, Assistente e Contador.
         </Text>
 
         <View style={styles.rowWrap}>
@@ -294,10 +294,11 @@ export default function AdminPanel() {
         <Text style={[styles.label, { marginTop: 6 }]}>Cargo / Função na Plataforma</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
           {[
+            { key: 'owner', label: '👑 Dono / Resp. da Empresa' },
+            { key: 'fiscal', label: '🧾 Responsável Fiscal' },
             { key: 'manager', label: '🔨 Chefe da Reforma' },
             { key: 'assistant', label: '📋 Assistente da Reforma' },
-            { key: 'accountant', label: '👨‍💼 Contador (Fiscal)' },
-            { key: 'fiscal', label: '🏢 Responsável Fiscal da Empresa' },
+            { key: 'accountant', label: '👨‍💼 Contador (Escritório)' },
           ].map((r) => {
             const isSel = memberRole === r.key;
             return (
@@ -340,11 +341,12 @@ export default function AdminPanel() {
           ) : (
             team.map((m) => {
               const roleDisplayMap = {
-                admin: '👑 Administrador',
+                admin: '⚙️ Administrador (Sistema)',
+                owner: '👑 Dono / Resp. Empresa',
+                fiscal: '🧾 Resp. Fiscal',
                 manager: '🔨 Chefe da Reforma',
                 assistant: '📋 Assistente da Reforma',
                 accountant: '👨‍💼 Contador',
-                fiscal: '🏢 Resp. Fiscal',
               };
               return (
                 <View key={m.id} style={styles.userRow}>
@@ -404,7 +406,7 @@ export default function AdminPanel() {
       <View style={styles.sectionCard}>
         <Text style={styles.sectionTitle}>🔐 Certificado Digital (A1 - .pfx / .p12)</Text>
         <Text style={styles.sectionDesc}>
-          Restrito por padrão ao Administrador e ao Dono/Responsável da Empresa. Abaixo você pode liberar ou bloquear o acesso do Contador ao certificado.
+          Restrito por padrão ao Administrador do sistema e ao Dono / Responsável da Empresa. Abaixo você pode liberar ou bloquear o acesso do Contador ao certificado.
         </Text>
 
         {/* Controle Configurável de Acesso do Contador ao Certificado Digital */}

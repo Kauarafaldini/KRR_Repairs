@@ -35,7 +35,7 @@ router.post('/team', async (req, res) => {
       return res.status(400).json({ error: 'A senha deve ter no mínimo 6 caracteres.' });
     }
 
-    const validRoles = ['admin', 'manager', 'assistant', 'accountant', 'fiscal'];
+    const validRoles = ['admin', 'owner', 'fiscal', 'manager', 'assistant', 'accountant'];
     const assignedRole = validRoles.includes(role) ? role : 'accountant';
 
     const normalizedEmail = String(email).toLowerCase().trim();
@@ -75,7 +75,7 @@ router.patch('/team/:id', async (req, res) => {
 
     if (name !== undefined) updates.name = String(name).trim();
     if (active !== undefined) updates.active = Boolean(active);
-    if (role && ['admin', 'manager', 'assistant', 'accountant', 'fiscal'].includes(role)) {
+    if (role && ['admin', 'owner', 'fiscal', 'manager', 'assistant', 'accountant'].includes(role)) {
       updates.role = role;
     }
     if (newPassword) {

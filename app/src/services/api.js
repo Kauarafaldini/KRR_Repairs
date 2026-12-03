@@ -191,8 +191,9 @@ export const api = {
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
       const roleNames = {
-        admin: 'Visualização: Admin / Dono',
-        fiscal: 'Visualização: Resp. Empresa (Financeiro)',
+        admin: 'Visualização: Administrador (Sistema)',
+        owner: 'Visualização: Dono / Resp. Empresa',
+        fiscal: 'Visualização: Responsável Fiscal',
         manager: 'Visualização: Chefe da Reforma',
         assistant: 'Visualização: Assistente da Reforma',
         accountant: 'Visualização: Contador (DANFE)',

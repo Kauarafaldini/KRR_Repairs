@@ -48,15 +48,21 @@ export const WORKFLOW_STEPS = [
 export const ROLES_META = {
   admin: {
     key: 'admin',
-    label: 'Administrador / Dono',
-    badge: '👑 Admin / Dono',
-    description: 'Controle total: equipe, certificado, serviços, notas e financeiro completo.',
+    label: 'Administrador (Sistema)',
+    badge: '⚙️ Administrador (App/Site)',
+    description: 'Criador do sistema: gestão técnica, equipe, permissões de certificado e suporte total.',
+  },
+  owner: {
+    key: 'owner',
+    label: 'Dono / Resp. da Empresa',
+    badge: '👑 Dono / Resp. Empresa',
+    description: 'Responsável da empresa: vê Financeiro (D+15), Gastos, Certificado Digital e toda a operação.',
   },
   fiscal: {
     key: 'fiscal',
-    label: 'Responsável da Empresa',
-    badge: '🏢 Resp. Empresa',
-    description: 'Vê Financeiro Real (D+15), Aba de Gastos, Certificado Digital e envio final de NFs.',
+    label: 'Responsável Fiscal',
+    badge: '🧾 Resp. Fiscal',
+    description: 'Conferência e envio final de Notas Fiscais e Portal DANFE (sem acesso a Gastos privados).',
   },
   manager: {
     key: 'manager',
@@ -80,6 +86,14 @@ export const ROLES_META = {
 
 export const ALLOWED_WORKFLOW_BY_ROLE = {
   admin: [
+    'em_servico',
+    'finalizado_aguardando_liberacao',
+    'liberado_faturamento',
+    'com_contador',
+    'nota_emitida',
+    'concluido_enviado',
+  ],
+  owner: [
     'em_servico',
     'finalizado_aguardando_liberacao',
     'liberado_faturamento',
@@ -126,11 +140,11 @@ export function getWorkflowMeta(service) {
 }
 
 export function canUploadInvoice(role) {
-  return role === 'admin' || role === 'accountant' || role === 'fiscal';
+  return ['admin', 'owner', 'accountant', 'fiscal'].includes(role);
 }
 
 export function canRemoveInvoice(role, service) {
-  if (role === 'admin' || role === 'fiscal') return true;
+  if (['admin', 'owner', 'fiscal'].includes(role)) return true;
   if (role === 'accountant') {
     const wf = normalizeWorkflowKey(service);
     return wf !== 'concluido_enviado' && service?.pagamentoStatus !== 'recebido';

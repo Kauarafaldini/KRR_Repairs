@@ -22,6 +22,7 @@ export default function MainShell({ navigation }) {
     user,
     dbStatus,
     isAdmin,
+    isAccountant,
     canManageServices,
     canSeeCompanyFinance,
     canSeeAccountantPortal,
@@ -66,13 +67,13 @@ export default function MainShell({ navigation }) {
     });
   }
 
-  // O Contador vê apenas o Portal de Emissão de DANFE (sem gastos da empresa)
-  if (canSeeAccountantPortal) {
+  // O Contador e o Resp. Fiscal veem o Portal DANFE (sem gastos privados da empresa)
+  if (canSeeAccountantPortal && !canSeeCompanyFinance) {
     tabs.push({
       key: 'danfe_portal',
       icon: '🧾',
       shortLabel: 'DANFE',
-      desktopLabel: 'Portal Contábil (DANFE)',
+      desktopLabel: isAccountant ? 'Portal Contábil (DANFE)' : 'Portal Fiscal (DANFE)',
     });
   }
 
@@ -155,9 +156,24 @@ export default function MainShell({ navigation }) {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.brandName}>KRR Reparações</Text>
-                <Text style={styles.dbModeText}>
-                  {dbStatus?.mongoConnected ? '🟢 MongoDB Atlas Online' : '⚡ Conexão Ativa'}
-                </Text>
+                {isAdmin ? (
+                  <Text
+                    style={[
+                      styles.dbModeText,
+                      {
+                        color: dbStatus?.mongoConnected ? theme.success : theme.danger,
+                      },
+                    ]}
+                  >
+                    {dbStatus?.mongoConnected
+                      ? '🟢 Banco Conectado (MongoDB)'
+                      : '🔴 Banco Desconectado'}
+                  </Text>
+                ) : (
+                  <Text style={[styles.dbModeText, { color: theme.textMuted }]}>
+                    Gestão de Serviços
+                  </Text>
+                )}
               </View>
             </View>
 
