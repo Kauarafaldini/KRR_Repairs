@@ -180,6 +180,7 @@ export default function AddService({ navigation }) {
         status:
           statusOptions.find((o) => o.value === workflowStatus)?.plainLabel || 'Em Serviço',
         origemCadastro,
+        data: new Date().toISOString(),
         fotoPreview,
         fotosCaminhao,
       });

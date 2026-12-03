@@ -11,6 +11,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import Dashboard from './Dashboard';
+import ActiveTrucks from './ActiveTrucks';
 import TruckHistory from './TruckHistory';
 import FinancialReport from './FinancialReport';
 import AdminPanel from './AdminPanel';
@@ -41,6 +42,12 @@ export default function MainShell({ navigation }) {
       shortLabel: 'Serviços',
       desktopLabel: 'Ordens de Serviço (SS)',
     });
+    tabs.push({
+      key: 'active_trucks',
+      icon: '🛠️',
+      shortLabel: 'Em Trabalho',
+      desktopLabel: 'Caminhões em Trabalho',
+    });
   }
   tabs.push({
     key: 'history',
@@ -49,13 +56,13 @@ export default function MainShell({ navigation }) {
     desktopLabel: 'Prontuário por Chassi',
   });
 
-  // Somente Responsável da Empresa ('fiscal') e Admin/Dono veem Financeiro Real & Gastos
+  // Somente Responsável da Empresa ('fiscal') e Admin/Dono veem Financeiro
   if (canSeeCompanyFinance) {
     tabs.push({
       key: 'financial',
       icon: '💰',
       shortLabel: 'Financeiro',
-      desktopLabel: 'Financeiro (D+15) & Gastos',
+      desktopLabel: 'Financeiro',
     });
   }
 
@@ -102,6 +109,14 @@ export default function MainShell({ navigation }) {
           onOpenFinancial={
             canSeeCompanyFinance ? () => setActiveTab('financial') : undefined
           }
+        />
+      );
+    }
+    if (activeTab === 'active_trucks' && canManageServices) {
+      return (
+        <ActiveTrucks
+          navigation={navigation}
+          onOpenTruckHistory={handleOpenTruckHistory}
         />
       );
     }

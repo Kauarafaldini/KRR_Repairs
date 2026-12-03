@@ -32,13 +32,14 @@ export default function AnalyticsCharts({
   const { theme } = useTheme();
   const styles = getStyles(theme);
 
-  // Serviços com valor > 0 no período selecionado (ou ano caso selectedMonth === -1)
-  const periodServices = services.filter((s) => {
-    const d = new Date(s.data);
-    if (d.getFullYear() !== selectedYear) return false;
-    if (selectedMonth !== -1 && d.getMonth() !== selectedMonth) return false;
-    return true;
-  });
+  // Serviços no período selecionado (quando selectedMonth === -1 exibe todos)
+  const periodServices =
+    selectedMonth === -1
+      ? services
+      : services.filter((s) => {
+          const d = new Date(s.data);
+          return d.getFullYear() === selectedYear && d.getMonth() === selectedMonth;
+        });
 
   const valuedPeriod = periodServices.filter((s) => !s.valorPendente && Number(s.valor || 0) > 0);
   const periodSum = valuedPeriod.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);

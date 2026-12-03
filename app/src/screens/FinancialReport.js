@@ -29,7 +29,7 @@ import InvoiceManagerModal from '../components/InvoiceManagerModal';
 import BatchInvoiceImportModal from '../components/BatchInvoiceImportModal';
 
 const months = [
-  { label: 'Ano Inteiro', value: -1 },
+  { label: 'Todos os Períodos', value: -1 },
   { label: 'Janeiro', value: 0 },
   { label: 'Fevereiro', value: 1 },
   { label: 'Março', value: 2 },
@@ -77,7 +77,7 @@ export default function FinancialReport({ mode = 'company' }) {
   const [certInfo, setCertInfo] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
+  const [selectedMonth, setSelectedMonth] = useState(-1);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [showMonthModal, setShowMonthModal] = useState(false);
 
@@ -134,23 +134,21 @@ export default function FinancialReport({ mode = 'company' }) {
     loadData();
   }, [loadData]);
 
-  // Filtra serviços pelo período selecionado (baseado na emissão da NF quando houver, ou data da SS)
+  // Filtra serviços pelo período selecionado (quando -1 exibe todos os períodos)
   const periodServices = useMemo(() => {
+    if (selectedMonth === -1) return services;
     return services.filter((s) => {
       const d = new Date(s.dataEmissaoNf || s.data);
-      if (d.getFullYear() !== selectedYear) return false;
-      if (selectedMonth !== -1 && d.getMonth() !== selectedMonth) return false;
-      return true;
+      return d.getFullYear() === selectedYear && d.getMonth() === selectedMonth;
     });
   }, [services, selectedMonth, selectedYear]);
 
-  // Filtra gastos pelo período selecionado
+  // Filtra gastos pelo período selecionado (quando -1 exibe todos os períodos)
   const periodExpenses = useMemo(() => {
+    if (selectedMonth === -1) return expenses;
     return expenses.filter((e) => {
       const d = new Date(e.data);
-      if (d.getFullYear() !== selectedYear) return false;
-      if (selectedMonth !== -1 && d.getMonth() !== selectedMonth) return false;
-      return true;
+      return d.getFullYear() === selectedYear && d.getMonth() === selectedMonth;
     });
   }, [expenses, selectedMonth, selectedYear]);
 
@@ -238,7 +236,7 @@ export default function FinancialReport({ mode = 'company' }) {
 
   const periodLabel =
     selectedMonth === -1
-      ? `Ano ${selectedYear}`
+      ? 'Todos os Períodos'
       : `${months.find((m) => m.value === selectedMonth)?.label || ''}/${selectedYear}`;
 
   const handleToggleBankCredit = async (svc) => {
@@ -455,7 +453,7 @@ export default function FinancialReport({ mode = 'company' }) {
         <View style={{ flex: 1, minWidth: 240 }}>
           <Text style={styles.pageTitle}>
             {showCompanyFinance
-              ? '💰 Financeiro Real (D+15) & Gastos da Empresa'
+              ? '💰 Financeiro'
               : '🧾 Portal Contábil — Emissão de DANFE / NFS-e'}
           </Text>
           <Text style={styles.pageSub}>

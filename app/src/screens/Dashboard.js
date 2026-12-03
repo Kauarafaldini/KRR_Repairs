@@ -36,6 +36,7 @@ const QUICK_SERVICES = [
 ];
 
 const months = [
+  { label: 'Todos os Períodos', value: -1 },
   { label: 'Janeiro', value: 0 },
   { label: 'Fevereiro', value: 1 },
   { label: 'Março', value: 2 },
@@ -66,7 +67,7 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
 
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
+  const [selectedMonth, setSelectedMonth] = useState(-1);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [searchQuery, setSearchQuery] = useState('');
   const [workflowFilter, setWorkflowFilter] = useState('all');
@@ -149,15 +150,13 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
           valorPendente: true,
           workflowStatus: 'em_servico',
           status: 'Em Serviço',
+          data: new Date().toISOString(),
           origemCadastro: 'foto_ocr',
           fotoPreview: extracted.fotoPreview || '',
           fotosCaminhao: [],
         });
 
         await loadServices();
-        const createdDate = new Date(created.data || Date.now());
-        setSelectedMonth(createdDate.getMonth());
-        setSelectedYear(createdDate.getFullYear());
 
         setScanModal({
           createdId: created.id || created._id,
@@ -345,11 +344,14 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
     ]);
   };
 
-  // Serviços do mês selecionado
-  const monthServices = services.filter((s) => {
-    const d = new Date(s.data);
-    return d.getMonth() === selectedMonth && d.getFullYear() === selectedYear;
-  });
+  // Serviços do período selecionado (quando -1 exibe TODOS os serviços cadastrados)
+  const monthServices =
+    selectedMonth === -1
+      ? services
+      : services.filter((s) => {
+          const d = new Date(s.data);
+          return d.getMonth() === selectedMonth && d.getFullYear() === selectedYear;
+        });
 
   // Alertas globais / mensais
   const pendingValueMonth = monthServices.filter(
@@ -768,14 +770,18 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
         <View style={styles.kpiGroup}>
           {canSeeCompanyFinance ? (
             <View style={styles.kpiItem}>
-              <Text style={styles.kpiLabel}>Total do Mês</Text>
+              <Text style={styles.kpiLabel}>
+                {selectedMonth === -1 ? 'Total Geral' : 'Total do Mês'}
+              </Text>
               <Text style={[styles.kpiValue, { color: theme.success }]}>
                 R$ {formatBRL(totalValue)}
               </Text>
             </View>
           ) : null}
           <View style={styles.kpiItem}>
-            <Text style={styles.kpiLabel}>Serviços no Mês</Text>
+            <Text style={styles.kpiLabel}>
+              {selectedMonth === -1 ? 'Total de Serviços' : 'Serviços no Mês'}
+            </Text>
             <Text style={styles.kpiValue}>{monthServices.length}</Text>
           </View>
           {pendingValueMonth.length > 0 ? (
@@ -801,7 +807,9 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
             onPress={() => setShowMonthPicker(true)}
           >
             <Text style={styles.monthSelectorText}>
-              📅 {months[selectedMonth]?.label} / {selectedYear}
+              {selectedMonth === -1
+                ? '📅 Todos os Períodos ▼'
+                : `📅 ${months.find((m) => m.value === selectedMonth)?.label || ''} / ${selectedYear} ▼`}
             </Text>
           </TouchableOpacity>
         </View>
@@ -865,10 +873,25 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
             <View style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>Nenhum serviço encontrado</Text>
               <Text style={styles.emptySub}>
-                {onlyPendingValue
-                  ? 'Não há serviços pendentes de valor neste filtro.'
-                  : 'Use o botão "📸 Câmera SS" ou "🖼️ Enviar Foto SS" acima para cadastrar automaticamente pela foto da folha!'}
+                {services.length > 0
+                  ? `Existem ${services.length} serviço(s) cadastrado(s), mas estão ocultos pelo filtro atual.`
+                  : 'Use o botão "📸 Câmera SS", "🖼️ Enviar Foto SS" ou "+ Manual" acima para cadastrar uma ordem de serviço!'}
               </Text>
+              {services.length > 0 ? (
+                <TouchableOpacity
+                  style={[styles.cameraBtn, { marginTop: 12 }]}
+                  onPress={() => {
+                    setSelectedMonth(-1);
+                    setWorkflowFilter('all');
+                    setOnlyPendingValue(false);
+                    setSearchQuery('');
+                  }}
+                >
+                  <Text style={styles.cameraBtnText}>
+                    Mostrar Todos os Serviços ({services.length})
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )
         }
