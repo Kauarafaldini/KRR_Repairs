@@ -27,6 +27,7 @@ import AnalyticsCharts from '../components/AnalyticsCharts';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
 import InvoiceManagerModal from '../components/InvoiceManagerModal';
 import BatchInvoiceImportModal from '../components/BatchInvoiceImportModal';
+import CertificateExpiryBanner from '../components/CertificateExpiryBanner';
 
 const months = [
   { label: 'Todos os Períodos', value: -1 },
@@ -61,7 +62,7 @@ function formatBRL(val) {
   });
 }
 
-export default function FinancialReport({ mode = 'company' }) {
+export default function FinancialReport({ mode = 'company', onOpenSettings }) {
   const { theme } = useTheme();
   const { canSeeCompanyFinance, canAccessCertificate, isAccountant } = useAuth();
   const { width } = useWindowDimensions();
@@ -74,6 +75,7 @@ export default function FinancialReport({ mode = 'company' }) {
   const [subTab, setSubTab] = useState(showCompanyFinance ? 'receivables' : 'danfe');
   const [services, setServices] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [fixedExpenses, setFixedExpenses] = useState([]);
   const [certInfo, setCertInfo] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -99,7 +101,19 @@ export default function FinancialReport({ mode = 'company' }) {
   const [expValor, setExpValor] = useState('');
   const [expFornecedor, setExpFornecedor] = useState('');
   const [expStatus, setExpStatus] = useState('pago');
+  const [expSalvarFixa, setExpSalvarFixa] = useState(false);
+  const [expDiaVenc, setExpDiaVenc] = useState('10');
   const [savingExpense, setSavingExpense] = useState(false);
+
+  // Formulário de Despesas Fixas Mensais Recorrentes
+  const [showFixedForm, setShowFixedForm] = useState(false);
+  const [fixDesc, setFixDesc] = useState('');
+  const [fixCat, setFixCat] = useState('Impostos / Contabilidade');
+  const [fixValor, setFixValor] = useState('');
+  const [fixDia, setFixDia] = useState('10');
+  const [fixFornecedor, setFixFornecedor] = useState('');
+  const [savingFixed, setSavingFixed] = useState(false);
+  const [generatingFixed, setGeneratingFixed] = useState(false);
 
   const notify = (title, msg) => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -118,11 +132,13 @@ export default function FinancialReport({ mode = 'company' }) {
           ? api.getCertificateInfo().catch(() => ({ hasCertificate: false, certificate: null }))
           : Promise.resolve({ hasCertificate: false, certificate: null }),
         showCompanyFinance ? api.listExpenses().catch(() => []) : Promise.resolve([]),
+        showCompanyFinance ? api.listFixedExpenses().catch(() => []) : Promise.resolve([]),
       ];
-      const [svcList, certRes, expList] = await Promise.all(promises);
+      const [svcList, certRes, expList, fixedList] = await Promise.all(promises);
       setServices(Array.isArray(svcList) ? svcList : []);
       setCertInfo(certRes?.certificate || null);
       setExpenses(Array.isArray(expList) ? expList : []);
+      setFixedExpenses(Array.isArray(fixedList) ? fixedList : []);
     } catch (err) {
       notify('Erro', err.message || 'Falha ao carregar dados financeiros.');
     } finally {
@@ -272,11 +288,14 @@ export default function FinancialReport({ mode = 'company' }) {
         valor: val,
         statusPagamento: expStatus,
         fornecedor: expFornecedor.trim(),
+        salvarComoFixa: expSalvarFixa,
+        diaVencimento: Number(expDiaVenc) || 10,
         data: new Date().toISOString(),
       });
       setExpDesc('');
       setExpValor('');
       setExpFornecedor('');
+      setExpSalvarFixa(false);
       loadData();
     } catch (err) {
       notify('Erro', err.message || 'Falha ao salvar gasto.');
@@ -311,6 +330,85 @@ export default function FinancialReport({ mode = 'company' }) {
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Excluir', style: 'destructive', onPress: run },
       ]);
+    }
+  };
+
+  const handleAddFixedTemplate = async () => {
+    if (!fixDesc.trim()) {
+      notify('Atenção', 'Informe o nome da despesa fixa (ex: Contabilidade, Aluguel, Simples Nacional).');
+      return;
+    }
+    const val = Number(String(fixValor || '').replace(',', '.'));
+    if (Number.isNaN(val) || val <= 0) {
+      notify('Atenção', 'Informe um valor mensal maior que zero.');
+      return;
+    }
+
+    setSavingFixed(true);
+    try {
+      await api.createFixedExpense({
+        descricao: fixDesc.trim(),
+        categoria: fixCat,
+        valor: val,
+        diaVencimento: Math.min(31, Math.max(1, Number(fixDia) || 10)),
+        fornecedor: fixFornecedor.trim(),
+      });
+      setFixDesc('');
+      setFixValor('');
+      setFixFornecedor('');
+      setShowFixedForm(false);
+      loadData();
+    } catch (err) {
+      notify('Erro', err.message || 'Falha ao cadastrar despesa fixa.');
+    } finally {
+      setSavingFixed(false);
+    }
+  };
+
+  const handleRemoveFixedTemplate = (tpl) => {
+    const run = async () => {
+      try {
+        await api.deleteFixedExpense(tpl.id);
+        loadData();
+      } catch (err) {
+        notify('Erro', err.message || 'Falha ao remover despesa fixa.');
+      }
+    };
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(`Remover "${tpl.descricao}" dos modelos mensais?`)) run();
+    } else {
+      Alert.alert('Remover Despesa Fixa', `Deseja remover "${tpl.descricao}" dos modelos mensais?`, [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Remover', style: 'destructive', onPress: run },
+      ]);
+    }
+  };
+
+  const handleGenerateFixedForMonth = async () => {
+    const now = new Date();
+    const targetMonth = selectedMonth >= 0 ? selectedMonth : now.getMonth();
+    const targetYear = selectedYear || now.getFullYear();
+    const monthName = months.find((m) => m.value === targetMonth)?.label || '';
+
+    setGeneratingFixed(true);
+    try {
+      const res = await api.generateFixedExpenses({ month: targetMonth, year: targetYear });
+      await loadData();
+      if (res.createdCount === 0) {
+        notify(
+          'Já Lançadas',
+          `Todas as despesas fixas de ${monthName}/${targetYear} já foram lançadas anteriormente (nenhuma duplicidade gerada).`
+        );
+      } else {
+        notify(
+          'Despesas Fixas Lançadas',
+          `${res.createdCount} despesa(s) fixa(s) gerada(s) como "A Pagar" para ${monthName}/${targetYear}!`
+        );
+      }
+    } catch (err) {
+      notify('Atenção', err.message || 'Não foi possível gerar as despesas fixas.');
+    } finally {
+      setGeneratingFixed(false);
     }
   };
 
@@ -404,10 +502,10 @@ export default function FinancialReport({ mode = 'company' }) {
   const handleDownloadCertificate = async () => {
     try {
       const data = await api.downloadCertificateData();
+      const cleanB64 = String(data.fileBase64 || '')
+        .replace(/^data:[^;]+;base64,/, '')
+        .replace(/\s+/g, '');
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
-        const cleanB64 = String(data.fileBase64).includes('base64,')
-          ? data.fileBase64.split('base64,')[1]
-          : data.fileBase64;
         const bin = window.atob(cleanB64);
         const arr = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
@@ -425,7 +523,7 @@ export default function FinancialReport({ mode = 'company' }) {
       const filePath = `${RNFS.CachesDirectoryPath || RNFS.DocumentDirectoryPath}/${
         data.fileName || 'certificado.pfx'
       }`;
-      await RNFS.writeFile(filePath, data.fileBase64, 'base64');
+      await RNFS.writeFile(filePath, cleanB64, 'base64');
       await Share.open({ url: `file://${filePath}`, type: 'application/x-pkcs12', failOnCancel: false });
     } catch (err) {
       notify('Acesso ao Certificado', err.message || 'Não foi possível baixar o certificado.');
@@ -479,6 +577,15 @@ export default function FinancialReport({ mode = 'company' }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* Alerta Preventivo de Vencimento do Certificado Digital */}
+      {canAccessCertificate && certInfo?.validUntil ? (
+        <CertificateExpiryBanner
+          validUntil={certInfo.validUntil}
+          fileName={certInfo.fileName}
+          onPressConfigure={onOpenSettings}
+        />
+      ) : null}
 
       {/* Sub-abas exclusivas do Responsável da Empresa / Admin */}
       {showCompanyFinance ? (
@@ -722,6 +829,191 @@ export default function FinancialReport({ mode = 'company' }) {
       {/* ===================================================================== */}
       {showCompanyFinance && subTab === 'expenses' ? (
         <View style={{ gap: 16 }}>
+          {/* Painel de Despesas Fixas Mensais Recorrentes */}
+          <View style={[styles.sectionBox, { borderColor: theme.primary }]}>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 10,
+                marginBottom: 8,
+              }}
+            >
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={styles.sectionTitle}>🔁 Despesas Fixas Mensais</Text>
+                <Text style={styles.sectionSub}>
+                  Cadastre contas fixas (Contabilidade, Aluguel, Simples Nacional, Energia) e lance todas no mês com 1 clique sem duplicar.
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                <TouchableOpacity
+                  style={styles.secondaryBtn}
+                  onPress={() => setShowFixedForm((v) => !v)}
+                >
+                  <Text style={styles.secondaryBtnText}>
+                    {showFixedForm ? 'Fechar Cadastro' : '+ Nova Despesa Fixa'}
+                  </Text>
+                </TouchableOpacity>
+
+                {fixedExpenses.length > 0 ? (
+                  <TouchableOpacity
+                    style={[styles.primaryBtn, generatingFixed && { opacity: 0.7 }]}
+                    onPress={handleGenerateFixedForMonth}
+                    disabled={generatingFixed}
+                  >
+                    <Text style={styles.primaryBtnText}>
+                      {generatingFixed
+                        ? 'Gerando...'
+                        : `⚡ Lançar Fixas (${
+                            selectedMonth >= 0
+                              ? `${months.find((m) => m.value === selectedMonth)?.label}/${selectedYear}`
+                              : `${months.find((m) => m.value === new Date().getMonth())?.label}/${new Date().getFullYear()}`
+                          })`}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+
+            {showFixedForm ? (
+              <View
+                style={{
+                  backgroundColor: theme.cardAlt,
+                  borderRadius: 12,
+                  padding: 12,
+                  borderWidth: 1,
+                  borderColor: theme.borderStrong,
+                  marginBottom: 10,
+                }}
+              >
+                <Text style={styles.inputLabel}>Categoria da Despesa Fixa</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 8 }}
+                >
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {EXPENSE_CATEGORIES.map((cat) => {
+                      const sel = fixCat === cat;
+                      return (
+                        <TouchableOpacity
+                          key={cat}
+                          style={[styles.filterPill, sel && styles.filterPillActive]}
+                          onPress={() => setFixCat(cat)}
+                        >
+                          <Text style={[styles.filterPillText, sel && { color: '#fff' }]}>
+                            {cat}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+
+                <View style={styles.formRow}>
+                  <View style={{ flex: 2, minWidth: 190 }}>
+                    <Text style={styles.inputLabel}>Descrição Fixa *</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={fixDesc}
+                      onChangeText={setFixDesc}
+                      placeholder="Ex: Honorários Contábeis, Aluguel Galpão..."
+                      placeholderTextColor={theme.textMuted}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <Text style={styles.inputLabel}>Valor Mensal (R$) *</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={fixValor}
+                      onChangeText={setFixValor}
+                      keyboardType="numeric"
+                      placeholder="Ex: 650.00"
+                      placeholderTextColor={theme.textMuted}
+                    />
+                  </View>
+                  <View style={{ width: 110 }}>
+                    <Text style={styles.inputLabel}>Dia Venc. (1–31)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={fixDia}
+                      onChangeText={setFixDia}
+                      keyboardType="numeric"
+                      placeholder="10"
+                      placeholderTextColor={theme.textMuted}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 150 }}>
+                    <Text style={styles.inputLabel}>Fornecedor / Órgão</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={fixFornecedor}
+                      onChangeText={setFixFornecedor}
+                      placeholder="Opcional"
+                      placeholderTextColor={theme.textMuted}
+                    />
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={handleAddFixedTemplate}
+                  disabled={savingFixed}
+                >
+                  <Text style={styles.primaryBtnText}>
+                    {savingFixed ? 'Salvando...' : '💾 Salvar Modelo de Despesa Fixa'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {fixedExpenses.length === 0 ? (
+              <Text style={styles.metaText}>
+                Nenhuma despesa fixa cadastrada ainda. Clique em "+ Nova Despesa Fixa" para configurar contas mensais recorrentes.
+              </Text>
+            ) : (
+              <View style={{ gap: 6 }}>
+                {fixedExpenses.map((tpl) => (
+                  <View
+                    key={tpl.id}
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      paddingVertical: 8,
+                      paddingHorizontal: 10,
+                      borderRadius: 10,
+                      backgroundColor: theme.cardAlt,
+                    }}
+                  >
+                    <View style={{ flex: 1, minWidth: 180 }}>
+                      <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
+                        🔁 {tpl.descricao}{' '}
+                        <Text style={{ color: theme.textSecondary, fontWeight: '600', fontSize: 12 }}>
+                          (Todo dia {tpl.diaVencimento} • {tpl.categoria})
+                        </Text>
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <Text style={{ color: theme.danger, fontWeight: '900', fontSize: 13 }}>
+                        R$ {formatBRL(tpl.valor)}/mês
+                      </Text>
+                      <TouchableOpacity onPress={() => handleRemoveFixedTemplate(tpl)}>
+                        <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '700' }}>
+                          Remover
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+
           {/* Card de Lançamento de Novo Gasto */}
           <View style={styles.sectionBox}>
             <Text style={styles.sectionTitle}>➕ Lançar Novo Gasto da Empresa</Text>
@@ -782,7 +1074,7 @@ export default function FinancialReport({ mode = 'company' }) {
             </View>
 
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 {[
                   { key: 'pago', label: '✅ Já Pago' },
                   { key: 'pendente', label: '⏳ A Pagar' },
@@ -808,6 +1100,41 @@ export default function FinancialReport({ mode = 'company' }) {
                     </Text>
                   </TouchableOpacity>
                 ))}
+
+                <TouchableOpacity
+                  style={[
+                    styles.filterPill,
+                    expSalvarFixa && {
+                      backgroundColor: theme.primary,
+                      borderColor: theme.primary,
+                    },
+                  ]}
+                  onPress={() => setExpSalvarFixa((v) => !v)}
+                >
+                  <Text
+                    style={[
+                      styles.filterPillText,
+                      expSalvarFixa && { color: '#fff', fontWeight: '800' },
+                    ]}
+                  >
+                    {expSalvarFixa ? '✓ Salvar como Despesa Fixa' : '🔁 Repetir Todo Mês (Fixa)'}
+                  </Text>
+                </TouchableOpacity>
+
+                {expSalvarFixa ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Text style={{ color: theme.textSecondary, fontSize: 12, fontWeight: '700' }}>
+                      Dia Venc:
+                    </Text>
+                    <TextInput
+                      style={[styles.input, { width: 56, marginBottom: 0, paddingVertical: 6, textAlign: 'center' }]}
+                      value={expDiaVenc}
+                      onChangeText={setExpDiaVenc}
+                      keyboardType="numeric"
+                      placeholder="10"
+                    />
+                  </View>
+                ) : null}
               </View>
 
               <TouchableOpacity
@@ -891,6 +1218,13 @@ export default function FinancialReport({ mode = 'company' }) {
                     <View style={{ flex: 1, gap: 3 }}>
                       <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <Text style={styles.ssTitle}>{exp.descricao}</Text>
+                        {exp.isFixa ? (
+                          <View style={[styles.badge, { backgroundColor: theme.primarySoft }]}>
+                            <Text style={[styles.badgeText, { color: theme.primary }]}>
+                              🔁 Fixa Mensal
+                            </Text>
+                          </View>
+                        ) : null}
                         <View style={[styles.badge, { backgroundColor: theme.cardAlt }]}>
                           <Text style={[styles.badgeText, { color: theme.textSecondary }]}>
                             {exp.categoria}
@@ -958,6 +1292,7 @@ export default function FinancialReport({ mode = 'company' }) {
                 </Text>
                 <Text style={styles.metaText}>
                   {certInfo.razaoSocial} {certInfo.cnpjEmpresa ? `• CNPJ ${certInfo.cnpjEmpresa}` : ''}
+                  {certInfo.validUntil ? ` • Validade: ${certInfo.validUntil}` : ''}
                 </Text>
                 {certInfo.hasPassword ? (
                   <TouchableOpacity onPress={() => setShowCertPassword((v) => !v)} style={{ marginTop: 4 }}>

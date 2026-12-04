@@ -208,9 +208,10 @@ export default function InvoiceManagerModal({ visible, service, onClose, onUpdat
       ).replace(/[^a-zA-Z0-9._-]/g, '_');
 
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        const cleanBase64 = rawDataUrl.includes('base64,')
+        const cleanBase64 = (rawDataUrl.includes('base64,')
           ? rawDataUrl.split('base64,')[1]
-          : rawDataUrl;
+          : rawDataUrl
+        ).replace(/\s+/g, '');
         const byteChars = window.atob(cleanBase64);
         const byteNumbers = new Array(byteChars.length);
         for (let i = 0; i < byteChars.length; i++) {

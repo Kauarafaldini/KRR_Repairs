@@ -53,6 +53,30 @@ function isMongoReady() {
   return mongoConnected && mongoose.connection.readyState === 1;
 }
 
+function getDefaultCatalogClone() {
+  return (SystemSettings.DEFAULT_SERVICE_CATALOG || []).map((item) => ({ ...item }));
+}
+
+function parseSafeRecordDate(val, fallback = new Date()) {
+  if (!val) return fallback;
+  if (val instanceof Date && !Number.isNaN(val.getTime())) return val;
+  const s = String(val).trim();
+  const brMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (brMatch) {
+    const [, dd, mm, yyyy] = brMatch;
+    const d = new Date(`${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}T12:00:00.000Z`);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  const isoDateOnly = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (isoDateOnly) {
+    const [, yyyy, mm, dd] = isoDateOnly;
+    const d = new Date(`${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}T12:00:00.000Z`);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  const parsed = new Date(s);
+  return Number.isNaN(parsed.getTime()) ? fallback : parsed;
+}
+
 function readLocalFile() {
   try {
     if (!fs.existsSync(DATA_DIR)) {
@@ -64,7 +88,12 @@ function readLocalFile() {
         services: [],
         certificates: [],
         expenses: [],
-        settings: { allowAccountantCertificate: false, defaultPaymentDays: 15 },
+        settings: {
+          allowAccountantCertificate: false,
+          defaultPaymentDays: 15,
+          serviceCatalog: getDefaultCatalogClone(),
+          fixedExpenses: [],
+        },
       };
       fs.writeFileSync(LOCAL_DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
       return initial;
@@ -75,7 +104,19 @@ function readLocalFile() {
     if (!Array.isArray(parsed.certificates)) parsed.certificates = [];
     if (!Array.isArray(parsed.expenses)) parsed.expenses = [];
     if (!parsed.settings) {
-      parsed.settings = { allowAccountantCertificate: false, defaultPaymentDays: 15 };
+      parsed.settings = {
+        allowAccountantCertificate: false,
+        defaultPaymentDays: 15,
+        serviceCatalog: getDefaultCatalogClone(),
+        fixedExpenses: [],
+      };
+    } else {
+      if (!Array.isArray(parsed.settings.serviceCatalog)) {
+        parsed.settings.serviceCatalog = getDefaultCatalogClone();
+      }
+      if (!Array.isArray(parsed.settings.fixedExpenses)) {
+        parsed.settings.fixedExpenses = [];
+      }
     }
     return parsed;
   } catch (_err) {
@@ -84,7 +125,12 @@ function readLocalFile() {
       services: [],
       certificates: [],
       expenses: [],
-      settings: { allowAccountantCertificate: false, defaultPaymentDays: 15 },
+      settings: {
+        allowAccountantCertificate: false,
+        defaultPaymentDays: 15,
+        serviceCatalog: getDefaultCatalogClone(),
+        fixedExpenses: [],
+      },
     };
   }
 }
@@ -165,6 +211,7 @@ function enrichServiceDoc(doc, { stripMedia = false } = {}) {
         id: f.id || String(f._id || ''),
         tipo: f.tipo || 'geral',
         legenda: f.legenda || '',
+        compressed: Boolean(f.compressed),
         data: f.data,
       }));
     }
@@ -303,12 +350,18 @@ const store = {
           key: 'global',
           allowAccountantCertificate: false,
           defaultPaymentDays: 15,
+          serviceCatalog: getDefaultCatalogClone(),
+          fixedExpenses: [],
         });
         doc = doc.toObject ? doc.toObject() : doc;
       }
       return {
         allowAccountantCertificate: Boolean(doc.allowAccountantCertificate),
         defaultPaymentDays: Number(doc.defaultPaymentDays) || 15,
+        serviceCatalog: Array.isArray(doc.serviceCatalog)
+          ? doc.serviceCatalog
+          : getDefaultCatalogClone(),
+        fixedExpenses: Array.isArray(doc.fixedExpenses) ? doc.fixedExpenses : [],
         updatedBy: doc.updatedBy || '',
       };
     }
@@ -316,6 +369,12 @@ const store = {
     return {
       allowAccountantCertificate: Boolean(db.settings?.allowAccountantCertificate),
       defaultPaymentDays: Number(db.settings?.defaultPaymentDays) || 15,
+      serviceCatalog: Array.isArray(db.settings?.serviceCatalog)
+        ? db.settings.serviceCatalog
+        : getDefaultCatalogClone(),
+      fixedExpenses: Array.isArray(db.settings?.fixedExpenses)
+        ? db.settings.fixedExpenses
+        : [],
       updatedBy: db.settings?.updatedBy || '',
     };
   },
@@ -327,6 +386,25 @@ const store = {
     }
     if (updates.defaultPaymentDays !== undefined) {
       patch.defaultPaymentDays = Math.max(0, Number(updates.defaultPaymentDays) || 15);
+    }
+    if (Array.isArray(updates.serviceCatalog)) {
+      patch.serviceCatalog = updates.serviceCatalog.map((item, idx) => ({
+        id: String(item.id || `cat-${Date.now()}-${idx}`),
+        nome: String(item.nome || '').trim(),
+        valorPadrao: Math.max(0, Number(item.valorPadrao) || 0),
+        ativo: item.ativo !== undefined ? Boolean(item.ativo) : true,
+      }));
+    }
+    if (Array.isArray(updates.fixedExpenses)) {
+      patch.fixedExpenses = updates.fixedExpenses.map((item, idx) => ({
+        id: String(item.id || `fix-${Date.now()}-${idx}`),
+        descricao: String(item.descricao || '').trim(),
+        categoria: String(item.categoria || 'Impostos / Contabilidade').trim(),
+        valor: Math.max(0, Number(item.valor) || 0),
+        diaVencimento: Math.min(31, Math.max(1, Number(item.diaVencimento) || 10)),
+        fornecedor: String(item.fornecedor || '').trim(),
+        ativo: item.ativo !== undefined ? Boolean(item.ativo) : true,
+      }));
     }
     if (updates.updatedBy !== undefined) {
       patch.updatedBy = String(updates.updatedBy || '');
@@ -341,6 +419,10 @@ const store = {
       return {
         allowAccountantCertificate: Boolean(updated.allowAccountantCertificate),
         defaultPaymentDays: Number(updated.defaultPaymentDays) || 15,
+        serviceCatalog: Array.isArray(updated.serviceCatalog)
+          ? updated.serviceCatalog
+          : getDefaultCatalogClone(),
+        fixedExpenses: Array.isArray(updated.fixedExpenses) ? updated.fixedExpenses : [],
         updatedBy: updated.updatedBy || '',
       };
     }
@@ -351,6 +433,12 @@ const store = {
     return {
       allowAccountantCertificate: Boolean(db.settings.allowAccountantCertificate),
       defaultPaymentDays: Number(db.settings.defaultPaymentDays) || 15,
+      serviceCatalog: Array.isArray(db.settings.serviceCatalog)
+        ? db.settings.serviceCatalog
+        : getDefaultCatalogClone(),
+      fixedExpenses: Array.isArray(db.settings.fixedExpenses)
+        ? db.settings.fixedExpenses
+        : [],
       updatedBy: db.settings.updatedBy || '',
     };
   },
@@ -662,14 +750,18 @@ const store = {
   },
 
   async createExpense(data) {
+    const parsedDate = parseSafeRecordDate(data.data, new Date());
     const payload = {
       descricao: String(data.descricao || '').trim(),
       categoria: String(data.categoria || 'Peças / Insumos').trim(),
       valor: Math.max(0, Number(data.valor) || 0),
-      data: data.data ? new Date(data.data) : new Date(),
+      data: parsedDate,
       statusPagamento: data.statusPagamento === 'pendente' ? 'pendente' : 'pago',
       fornecedor: String(data.fornecedor || '').trim(),
       observacao: String(data.observacao || '').trim(),
+      isFixa: Boolean(data.isFixa),
+      fixedTemplateId: String(data.fixedTemplateId || '').trim(),
+      competenciaMes: String(data.competenciaMes || '').trim(),
       createdBy: String(data.createdBy || ''),
     };
 
@@ -694,7 +786,7 @@ const store = {
   async updateExpense(id, updates) {
     const patch = { ...updates };
     if (patch.valor !== undefined) patch.valor = Math.max(0, Number(patch.valor) || 0);
-    if (patch.data !== undefined) patch.data = new Date(patch.data);
+    if (patch.data !== undefined) patch.data = parseSafeRecordDate(patch.data, new Date());
 
     if (isMongoReady()) {
       if (!mongoose.Types.ObjectId.isValid(id)) return null;

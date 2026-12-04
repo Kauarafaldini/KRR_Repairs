@@ -156,6 +156,14 @@ async function extractDataFromImageBuffer(imageBuffer) {
   };
 }
 
+let ocrQueue = Promise.resolve();
+
+function runSerializedOcr(taskFn) {
+  const next = ocrQueue.then(taskFn, taskFn);
+  ocrQueue = next.catch(() => {});
+  return next;
+}
+
 router.post('/ss', requireAuth, async (req, res) => {
   try {
     const { imageBase64 } = req.body || {};
@@ -168,7 +176,8 @@ router.post('/ss', requireAuth, async (req, res) => {
       : String(imageBase64);
 
     const imageBuffer = Buffer.from(cleanBase64, 'base64');
-    const extracted = await extractDataFromImageBuffer(imageBuffer);
+    // Fila sequencial: evita colisão no worker Tesseract e picos duplos de RAM no Render
+    const extracted = await runSerializedOcr(() => extractDataFromImageBuffer(imageBuffer));
 
     return res.json({
       success: true,

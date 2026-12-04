@@ -23,17 +23,17 @@ import {
   getAllowedWorkflowSteps,
   normalizeWorkflowKey,
   canUserSetWorkflow,
+  DEFAULT_CATALOG_FALLBACK,
+  isCatalogItemSelected,
+  toggleCatalogServiceSelection,
 } from '../utils/workflow';
 
-const QUICK_SERVICES = [
-  'Montagem de Cabine',
-  'Desmontagem de Cabine',
-  'Instalação de Para-brisa',
-  'Instalação de Defletor',
-  'Sistema de Cabos da Cabine',
-  'Reparo Elétrico / Painel',
-  'Alinhamento / Regulagem de Cabine',
-];
+function formatBRL(val) {
+  return Number(val || 0).toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
 
 export default function EditService({ route, navigation }) {
   const { theme } = useTheme();
@@ -67,10 +67,27 @@ export default function EditService({ route, navigation }) {
   const [fotosCaminhao, setFotosCaminhao] = useState(
     Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao.filter((p) => Boolean(p.url)) : []
   );
+  const [photosModified, setPhotosModified] = useState(false);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [photoStage, setPhotoStage] = useState('depois');
   const [showStatusPicker, setShowStatusPicker] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [catalog, setCatalog] = useState(DEFAULT_CATALOG_FALLBACK);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listCatalog()
+      .then((list) => {
+        if (active && Array.isArray(list) && list.length > 0) {
+          setCatalog(list.filter((c) => c.ativo !== false));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const initialList = Array.isArray(service.fotosCaminhao) ? service.fotosCaminhao : [];
@@ -96,13 +113,14 @@ export default function EditService({ route, navigation }) {
     }
   };
 
-  const handleAddQuickServiceTag = (tag) => {
-    setDescricao((prev) => {
-      const current = String(prev || '').trim();
-      if (!current) return tag;
-      if (current.toLowerCase().includes(tag.toLowerCase())) return current;
-      return `${current}; ${tag}`;
+  const handleToggleCatalogItem = (item) => {
+    const { nextDesc, nextValor } = toggleCatalogServiceSelection({
+      item,
+      currentDesc: descricao,
+      currentValor: valor,
     });
+    setDescricao(nextDesc);
+    setValor(nextValor);
   };
 
   const handleAttachTruckPhoto = async (useCamera = false, tipo = photoStage) => {
@@ -114,8 +132,10 @@ export default function EditService({ route, navigation }) {
         quality: 0.82,
       });
       if (result?.didCancel || !result?.assets?.[0]) return;
-      const raw = result.assets[0].uri || result.assets[0].base64;
-      const compressed = await compressImageDataUrl(raw, 960, 0.72);
+      const asset = result.assets[0];
+      const raw = asset.base64 || asset.uri;
+      const compressed = await compressImageDataUrl(raw, 960, 0.72, asset.type);
+      setPhotosModified(true);
       setFotosCaminhao((prev) => [
         ...prev,
         {
@@ -159,8 +179,11 @@ export default function EditService({ route, navigation }) {
         servicoRealizado: descricao.trim(),
         valor: numericVal,
         valorPendente: numericVal <= 0,
-        fotosCaminhao,
       };
+      // Só envia fotosCaminhao se o usuário realmente adicionou ou removeu fotos (evita apagar fotos se a rede falhou ao carregar)
+      if (photosModified) {
+        payload.fotosCaminhao = fotosCaminhao;
+      }
       if (workflowStatus !== initialWf && canUserSetWorkflow(user?.role, workflowStatus)) {
         payload.workflowStatus = workflowStatus;
         payload.status =
@@ -233,19 +256,38 @@ export default function EditService({ route, navigation }) {
           <View style={styles.highlightSection}>
             <Text style={styles.highlightTitle}>🔧 O que foi feito no caminhão (Serviço Realizado)</Text>
             <Text style={styles.highlightSub}>
-              Registre os serviços executados no caminhão (este descritivo será enviado para emissão da nota/DANFE):
+              Toque nos serviços do catálogo para alternar na descrição e somar/subtrair automaticamente o preço padrão:
             </Text>
 
             <View style={styles.tagsWrap}>
-              {QUICK_SERVICES.map((tag) => (
-                <TouchableOpacity
-                  key={tag}
-                  style={styles.quickTag}
-                  onPress={() => handleAddQuickServiceTag(tag)}
-                >
-                  <Text style={styles.quickTagText}>+ {tag}</Text>
-                </TouchableOpacity>
-              ))}
+              {catalog.map((item) => {
+                const selected = isCatalogItemSelected(item.nome, descricao);
+                const hasPrice = Number(item.valorPadrao) > 0;
+                return (
+                  <TouchableOpacity
+                    key={item.id || item.nome}
+                    style={[
+                      styles.quickTag,
+                      selected && {
+                        backgroundColor: theme.primary,
+                        borderColor: theme.primary,
+                      },
+                    ]}
+                    onPress={() => handleToggleCatalogItem(item)}
+                  >
+                    <Text
+                      style={[
+                        styles.quickTagText,
+                        selected && { color: '#fff', fontWeight: '800' },
+                      ]}
+                    >
+                      {selected ? '✓ ' : '+ '}
+                      {item.nome}
+                      {hasPrice ? ` • R$ ${formatBRL(item.valorPadrao)}` : ''}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
             <TextInput
@@ -318,13 +360,14 @@ export default function EditService({ route, navigation }) {
                       <Image source={{ uri: p.url }} style={styles.attachedThumb} />
                       <TouchableOpacity
                         style={styles.removeThumbBtn}
-                        onPress={() =>
+                        onPress={() => {
+                          setPhotosModified(true);
                           setFotosCaminhao((prev) =>
                             prev.filter(
                               (item, i) => (item.id || item._id || item.url || String(i)) !== pid
                             )
-                          )
-                        }
+                          );
+                        }}
                       >
                         <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>✕</Text>
                       </TouchableOpacity>

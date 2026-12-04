@@ -22,6 +22,7 @@ export default function MainShell({ navigation }) {
     user,
     dbStatus,
     isAdmin,
+    isOwner,
     isAccountant,
     canManageServices,
     canSeeCompanyFinance,
@@ -77,12 +78,12 @@ export default function MainShell({ navigation }) {
     });
   }
 
-  if (isAdmin) {
+  if (isAdmin || isOwner) {
     tabs.push({
       key: 'admin',
       icon: '⚙️',
-      shortLabel: 'Equipe',
-      desktopLabel: 'Equipe & Certificado',
+      shortLabel: 'Config',
+      desktopLabel: isAdmin ? 'Configurações & Equipe' : 'Configurações & Preços',
     });
   }
 
@@ -101,6 +102,8 @@ export default function MainShell({ navigation }) {
     setActiveTab('history');
   };
 
+  const canOpenSettings = isAdmin || isOwner;
+
   const renderContent = () => {
     if (activeTab === 'services' && canManageServices) {
       return (
@@ -109,6 +112,9 @@ export default function MainShell({ navigation }) {
           onOpenTruckHistory={handleOpenTruckHistory}
           onOpenFinancial={
             canSeeCompanyFinance ? () => setActiveTab('financial') : undefined
+          }
+          onOpenSettings={
+            canOpenSettings ? () => setActiveTab('admin') : undefined
           }
         />
       );
@@ -130,12 +136,17 @@ export default function MainShell({ navigation }) {
       );
     }
     if (activeTab === 'financial' && canSeeCompanyFinance) {
-      return <FinancialReport mode="company" />;
+      return (
+        <FinancialReport
+          mode="company"
+          onOpenSettings={canOpenSettings ? () => setActiveTab('admin') : undefined}
+        />
+      );
     }
     if (activeTab === 'danfe_portal' && canSeeAccountantPortal) {
       return <FinancialReport mode="accountant_only" />;
     }
-    if (activeTab === 'admin' && isAdmin) {
+    if (activeTab === 'admin' && canOpenSettings) {
       return <AdminPanel />;
     }
     return null;

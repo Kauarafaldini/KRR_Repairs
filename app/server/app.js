@@ -10,6 +10,7 @@ const usersRoutes = require('./routes/users');
 const servicesRoutes = require('./routes/services');
 const certificatesRoutes = require('./routes/certificates');
 const expensesRoutes = require('./routes/expenses');
+const catalogRoutes = require('./routes/catalog');
 const { router: ocrRoutes } = require('./routes/ocr');
 
 function createApiApp() {
@@ -53,6 +54,7 @@ function createApiApp() {
   app.use('/api/services', servicesRoutes);
   app.use('/api/certificates', certificatesRoutes);
   app.use('/api/expenses', expensesRoutes);
+  app.use('/api/catalog', catalogRoutes);
   app.use('/api/ocr', ocrRoutes);
 
   // Serve o bundle web estático em produção (Render) se a pasta dist existir

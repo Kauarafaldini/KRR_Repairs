@@ -20,20 +20,18 @@ import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import { compressImageDataUrl } from '../utils/imageCompressor';
-import { WORKFLOW_STEPS, normalizeWorkflowKey } from '../utils/workflow';
+import {
+  WORKFLOW_STEPS,
+  normalizeWorkflowKey,
+  DEFAULT_CATALOG_FALLBACK,
+  isCatalogItemSelected,
+  toggleCatalogServiceSelection,
+} from '../utils/workflow';
 import AnalyticsCharts from '../components/AnalyticsCharts';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
 import InvoiceManagerModal from '../components/InvoiceManagerModal';
 import BatchInvoiceImportModal from '../components/BatchInvoiceImportModal';
-
-const QUICK_SERVICES = [
-  'Montagem de Cabine',
-  'Desmontagem de Cabine',
-  'Instalação de Para-brisa',
-  'Instalação de Defletor',
-  'Sistema de Cabos da Cabine',
-  'Reparo Elétrico / Painel',
-];
+import CertificateExpiryBanner from '../components/CertificateExpiryBanner';
 
 const months = [
   { label: 'Todos os Períodos', value: -1 },
@@ -58,7 +56,12 @@ function formatBRL(val) {
   });
 }
 
-export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinancial }) {
+export default function Dashboard({
+  navigation,
+  onOpenTruckHistory,
+  onOpenFinancial,
+  onOpenSettings,
+}) {
   const { theme } = useTheme();
   const { user, canSeeCompanyFinance, isAssistant } = useAuth();
   const { width } = useWindowDimensions();
@@ -66,6 +69,8 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
   const styles = getStyles(theme);
 
   const [services, setServices] = useState([]);
+  const [catalog, setCatalog] = useState(DEFAULT_CATALOG_FALLBACK);
+  const [certInfo, setCertInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedMonth, setSelectedMonth] = useState(-1);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
@@ -103,14 +108,24 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
   const loadServices = useCallback(async () => {
     try {
       setLoading(true);
-      const list = await api.listServices();
+      const [list, catList, certRes] = await Promise.all([
+        api.listServices(),
+        api.listCatalog().catch(() => DEFAULT_CATALOG_FALLBACK),
+        canSeeCompanyFinance
+          ? api.getCertificateInfo().catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setServices(list);
+      if (Array.isArray(catList) && catList.length > 0) {
+        setCatalog(catList.filter((c) => c.ativo !== false));
+      }
+      setCertInfo(certRes?.certificate || null);
     } catch (err) {
       notify('Erro', err.message || 'Erro ao carregar serviços.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canSeeCompanyFinance]);
 
   useFocusEffect(
     useCallback(() => {
@@ -204,8 +219,9 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
         quality: 0.82,
       });
       if (result?.didCancel || !result?.assets?.[0]) return;
-      const raw = result.assets[0].uri || result.assets[0].base64;
-      const compressed = await compressImageDataUrl(raw, 960, 0.72);
+      const asset = result.assets[0];
+      const raw = asset.base64 || asset.uri;
+      const compressed = await compressImageDataUrl(raw, 960, 0.72, asset.type);
       setScanModal((prev) => ({
         ...prev,
         fotosCaminhao: [
@@ -268,6 +284,7 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
           valorPendente: numericVal <= 0,
           workflowStatus: 'em_servico',
           status: 'Em Serviço',
+          data: new Date().toISOString(),
           origemCadastro: 'foto_ocr',
           fotoPreview: scanModal.fotoPreview || '',
         });
@@ -308,16 +325,6 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
       notify('Erro', err.message || 'Falha ao salvar informações.');
     } finally {
       setSavingQuickValue(false);
-    }
-  };
-
-  const handleToggleStatus = async (item) => {
-    const nextStatus = item.status === 'Lançado' ? 'Não Lançado' : 'Lançado';
-    try {
-      await api.updateService(item.id || item._id || item.data, { status: nextStatus });
-      loadServices();
-    } catch (err) {
-      notify('Erro', err.message);
     }
   };
 
@@ -383,7 +390,6 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
 
   const renderServiceItem = ({ item }) => {
     const isPendingVal = item.valorPendente || Number(item.valor || 0) <= 0;
-    const isLaunched = item.status === 'Lançado';
     const truckPhotos = Array.isArray(item.fotosCaminhao) ? item.fotosCaminhao : [];
     const totalPhotoCount = truckPhotos.length + (item.fotoPreview ? 1 : 0);
 
@@ -620,6 +626,15 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
 
   const listHeader = (
     <View>
+      {/* ALERTA DE VENCIMENTO DO CERTIFICADO DIGITAL (Exibido p/ Admin e Dono se vencido ou <= 30 dias) */}
+      {canSeeCompanyFinance && certInfo?.validUntil ? (
+        <CertificateExpiryBanner
+          validUntil={certInfo.validUntil}
+          fileName={certInfo.fileName}
+          onPressConfigure={onOpenSettings}
+        />
+      ) : null}
+
       {/* ALERTAS INTELIGENTES: Serviços Sem Valor e Notas Pendentes */}
       {pendingValueMonth.length > 0 || pendingDanfeMonth.length > 0 ? (
         <View style={styles.alertsStack}>
@@ -731,6 +746,15 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
               onPress={() => setShowBatchImport(true)}
             >
               <Text style={styles.uploadPhotoBtnText}>📥 Subir NFs Antigas (Lote)</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {onOpenSettings ? (
+            <TouchableOpacity
+              style={styles.uploadPhotoBtn}
+              onPress={onOpenSettings}
+            >
+              <Text style={styles.uploadPhotoBtnText}>🏷️ Catálogo & Preços</Text>
             </TouchableOpacity>
           ) : null}
 
@@ -1002,24 +1026,42 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
                 </View>
               </View>
 
-              <Text style={styles.inputLabel}>🔧 O que foi feito no caminhão (Serviço Realizado)</Text>
+              <Text style={styles.inputLabel}>🔧 O que foi feito no caminhão (Catálogo c/ Preço Automático)</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-                {QUICK_SERVICES.map((tag) => (
-                  <TouchableOpacity
-                    key={tag}
-                    style={styles.quickChip}
-                    onPress={() =>
-                      setScanModal((p) => {
-                        const cur = String(p?.descricao || '').trim();
-                        if (!cur) return { ...p, descricao: tag };
-                        if (cur.toLowerCase().includes(tag.toLowerCase())) return p;
-                        return { ...p, descricao: `${cur}; ${tag}` };
-                      })
-                    }
-                  >
-                    <Text style={styles.quickChipText}>+ {tag}</Text>
-                  </TouchableOpacity>
-                ))}
+                {catalog.map((item) => {
+                  const selected = isCatalogItemSelected(item.nome, scanModal?.descricao || '');
+                  const hasPrice = Number(item.valorPadrao) > 0;
+                  return (
+                    <TouchableOpacity
+                      key={item.id || item.nome}
+                      style={[
+                        styles.quickChip,
+                        selected && { backgroundColor: theme.primary, borderColor: theme.primary },
+                      ]}
+                      onPress={() =>
+                        setScanModal((p) => {
+                          const { nextDesc, nextValor } = toggleCatalogServiceSelection({
+                            item,
+                            currentDesc: p?.descricao || '',
+                            currentValor: p?.valor || '',
+                          });
+                          return { ...p, descricao: nextDesc, valor: nextValor };
+                        })
+                      }
+                    >
+                      <Text
+                        style={[
+                          styles.quickChipText,
+                          selected && { color: '#fff', fontWeight: '800' },
+                        ]}
+                      >
+                        {selected ? '✓ ' : '+ '}
+                        {item.nome}
+                        {hasPrice ? ` (R$ ${formatBRL(item.valorPadrao)})` : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
               <TextInput
                 style={[styles.modalInput, { minHeight: 62, textAlignVertical: 'top' }]}
@@ -1099,24 +1141,41 @@ export default function Dashboard({ navigation, onOpenTruckHistory, onOpenFinanc
               {valueModalService?.chassi}
             </Text>
 
-            <Text style={styles.inputLabel}>O que foi feito no caminhão</Text>
+            <Text style={styles.inputLabel}>O que foi feito no caminhão (Toque p/ somar preço)</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-              {QUICK_SERVICES.map((tag) => (
-                <TouchableOpacity
-                  key={tag}
-                  style={styles.quickChip}
-                  onPress={() =>
-                    setQuickWorkInput((cur) => {
-                      const trimmed = String(cur || '').trim();
-                      if (!trimmed) return tag;
-                      if (trimmed.toLowerCase().includes(tag.toLowerCase())) return trimmed;
-                      return `${trimmed}; ${tag}`;
-                    })
-                  }
-                >
-                  <Text style={styles.quickChipText}>+ {tag}</Text>
-                </TouchableOpacity>
-              ))}
+              {catalog.map((item) => {
+                const selected = isCatalogItemSelected(item.nome, quickWorkInput);
+                const hasPrice = Number(item.valorPadrao) > 0;
+                return (
+                  <TouchableOpacity
+                    key={item.id || item.nome}
+                    style={[
+                      styles.quickChip,
+                      selected && { backgroundColor: theme.primary, borderColor: theme.primary },
+                    ]}
+                    onPress={() => {
+                      const { nextDesc, nextValor } = toggleCatalogServiceSelection({
+                        item,
+                        currentDesc: quickWorkInput,
+                        currentValor: quickValueInput,
+                      });
+                      setQuickWorkInput(nextDesc);
+                      setQuickValueInput(nextValor);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.quickChipText,
+                        selected && { color: '#fff', fontWeight: '800' },
+                      ]}
+                    >
+                      {selected ? '✓ ' : '+ '}
+                      {item.nome}
+                      {hasPrice ? ` (R$ ${formatBRL(item.valorPadrao)})` : ''}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
             <TextInput
               style={[styles.modalInput, { minHeight: 68, textAlignVertical: 'top' }]}

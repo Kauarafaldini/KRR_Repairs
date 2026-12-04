@@ -89,6 +89,14 @@ router.patch('/team/:id', async (req, res) => {
     if (!target) {
       return res.status(404).json({ error: 'Usuário não encontrado.' });
     }
+    if (target.email === req.user.email) {
+      if (updates.active === false) {
+        return res.status(400).json({ error: 'Você não pode bloquear seu próprio acesso de administrador.' });
+      }
+      if (updates.role && updates.role !== 'admin') {
+        return res.status(400).json({ error: 'Você não pode remover seu próprio cargo de administrador.' });
+      }
+    }
 
     const updated = await store.updateUser(id, updates);
     return res.json({

@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 // Extrai dados automaticamente caso o arquivo seja um XML de NFS-e / DANFE
 function parseXmlMetadata(xmlText) {
@@ -54,6 +55,8 @@ export default function BatchInvoiceImportModal({
   theme,
 }) {
   const styles = getStyles(theme);
+  const { canSeeCompanyFinance } = useAuth();
+  const defaultPayment = canSeeCompanyFinance ? 'recebido' : 'a_receber';
 
   const [items, setItems] = useState([]);
   const [importing, setImporting] = useState(false);
@@ -114,7 +117,7 @@ export default function BatchInvoiceImportModal({
                   valor: meta.valor || '',
                   descricao: meta.descricao || 'Nota Fiscal já emitida (importada)',
                   dataEmissaoNf: meta.dataEmissao || new Date().toISOString().slice(0, 10),
-                  pagamentoStatus: 'recebido', // Notas antigas padrão já recebidas (editável)
+                  pagamentoStatus: defaultPayment,
                   serviceId: autoMatchServiceId(meta.ss, meta.chassi, meta.placa),
                 });
               };
@@ -133,7 +136,7 @@ export default function BatchInvoiceImportModal({
                 valor: '',
                 descricao: 'Nota Fiscal emitida (importada em lote)',
                 dataEmissaoNf: new Date().toISOString().slice(0, 10),
-                pagamentoStatus: 'recebido',
+                pagamentoStatus: defaultPayment,
                 serviceId: '',
               });
             }
@@ -170,7 +173,7 @@ export default function BatchInvoiceImportModal({
             valor: '',
             descricao: 'Nota Fiscal emitida (importada pelo celular)',
             dataEmissaoNf: new Date().toISOString().slice(0, 10),
-            pagamentoStatus: 'recebido',
+            pagamentoStatus: defaultPayment,
             serviceId: '',
           };
         });
@@ -291,20 +294,22 @@ export default function BatchInvoiceImportModal({
                 <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
                   📋 {items.length} arquivo(s) na fila
                 </Text>
-                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                  <TouchableOpacity
-                    style={styles.smallBulkBtn}
-                    onPress={() => markAllPaymentStatus('recebido')}
-                  >
-                    <Text style={styles.smallBulkText}>✅ Todas Já Recebidas</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.smallBulkBtn}
-                    onPress={() => markAllPaymentStatus('a_receber')}
-                  >
-                    <Text style={styles.smallBulkText}>⏳ Todas A Receber (D+15)</Text>
-                  </TouchableOpacity>
-                </View>
+                {canSeeCompanyFinance ? (
+                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                    <TouchableOpacity
+                      style={styles.smallBulkBtn}
+                      onPress={() => markAllPaymentStatus('recebido')}
+                    >
+                      <Text style={styles.smallBulkText}>✅ Todas Já Recebidas</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.smallBulkBtn}
+                      onPress={() => markAllPaymentStatus('a_receber')}
+                    >
+                      <Text style={styles.smallBulkText}>⏳ Todas A Receber (D+15)</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
               </View>
             )}
 
@@ -400,12 +405,12 @@ export default function BatchInvoiceImportModal({
                     />
                   </View>
                   <View style={styles.fieldCol}>
-                    <Text style={styles.label}>Data Emissão (AAAA-MM-DD)</Text>
+                    <Text style={styles.label}>Data Emissão (DD/MM/AAAA)</Text>
                     <TextInput
                       style={styles.input}
                       value={it.dataEmissaoNf}
                       onChangeText={(v) => updateItemField(it.uid, 'dataEmissaoNf', v)}
-                      placeholder="2026-11-15"
+                      placeholder="15/11/2026 ou 2026-11-15"
                       placeholderTextColor={theme.textMuted}
                     />
                   </View>
@@ -447,48 +452,52 @@ export default function BatchInvoiceImportModal({
                   </View>
                 )}
 
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-                  <TouchableOpacity
-                    style={[
-                      styles.payToggle,
-                      it.pagamentoStatus === 'recebido' && {
-                        backgroundColor: theme.successSoft,
-                        borderColor: theme.success,
-                      },
-                    ]}
-                    onPress={() => updateItemField(it.uid, 'pagamentoStatus', 'recebido')}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '700',
-                        color: it.pagamentoStatus === 'recebido' ? theme.success : theme.textSecondary,
-                      }}
+                {canSeeCompanyFinance ? (
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                    <TouchableOpacity
+                      style={[
+                        styles.payToggle,
+                        it.pagamentoStatus === 'recebido' && {
+                          backgroundColor: theme.successSoft,
+                          borderColor: theme.success,
+                        },
+                      ]}
+                      onPress={() => updateItemField(it.uid, 'pagamentoStatus', 'recebido')}
                     >
-                      ✅ Já Creditada na Conta
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.payToggle,
-                      it.pagamentoStatus === 'a_receber' && {
-                        backgroundColor: theme.warningSoft,
-                        borderColor: theme.warning,
-                      },
-                    ]}
-                    onPress={() => updateItemField(it.uid, 'pagamentoStatus', 'a_receber')}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '700',
-                        color: it.pagamentoStatus === 'a_receber' ? theme.warning : theme.textSecondary,
-                      }}
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color:
+                            it.pagamentoStatus === 'recebido' ? theme.success : theme.textSecondary,
+                        }}
+                      >
+                        ✅ Já Creditada na Conta
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.payToggle,
+                        it.pagamentoStatus === 'a_receber' && {
+                          backgroundColor: theme.warningSoft,
+                          borderColor: theme.warning,
+                        },
+                      ]}
+                      onPress={() => updateItemField(it.uid, 'pagamentoStatus', 'a_receber')}
                     >
-                      ⏳ A Receber (D+15 da emissão)
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color:
+                            it.pagamentoStatus === 'a_receber' ? theme.warning : theme.textSecondary,
+                        }}
+                      >
+                        ⏳ A Receber (D+15 da emissão)
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
               </View>
             ))}
           </ScrollView>

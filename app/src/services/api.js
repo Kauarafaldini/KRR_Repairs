@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { parseSolicitacaoServico } from '../utils/ssParser';
+import { runClientOcrFallback } from '../utils/clientOcr';
+import { DEFAULT_CATALOG_FALLBACK } from '../utils/workflow';
 
 const TOKEN_KEY = '@krr_auth_token';
 const API_BASE_URL_KEY = '@krr_api_base_url';
@@ -137,9 +138,21 @@ async function ensureOfflineUsers() {
 
 async function getOfflineSettings() {
   const raw = await AsyncStorage.getItem(OFFLINE_SETTINGS_KEY);
-  return raw
+  const parsed = raw
     ? JSON.parse(raw)
-    : { allowAccountantCertificate: false, defaultPaymentDays: 15 };
+    : {
+        allowAccountantCertificate: false,
+        defaultPaymentDays: 15,
+        serviceCatalog: DEFAULT_CATALOG_FALLBACK,
+        fixedExpenses: [],
+      };
+  if (!Array.isArray(parsed.serviceCatalog)) {
+    parsed.serviceCatalog = DEFAULT_CATALOG_FALLBACK;
+  }
+  if (!Array.isArray(parsed.fixedExpenses)) {
+    parsed.fixedExpenses = [];
+  }
+  return parsed;
 }
 
 export const api = {
@@ -724,6 +737,194 @@ export const api = {
     }
   },
 
+  // DESPESAS FIXAS MENSAIS RECORRENTES
+  async listFixedExpenses() {
+    try {
+      return await request('/expenses/fixed');
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      return settings.fixedExpenses || [];
+    }
+  },
+
+  async createFixedExpense(payload) {
+    try {
+      return await request('/expenses/fixed', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      const newItem = {
+        id: `fix-${Date.now()}`,
+        descricao: String(payload.descricao || '').trim(),
+        categoria: payload.categoria || 'Impostos / Contabilidade',
+        valor: Math.max(0, Number(payload.valor) || 0),
+        diaVencimento: Math.min(31, Math.max(1, Number(payload.diaVencimento) || 10)),
+        fornecedor: payload.fornecedor || '',
+        ativo: true,
+      };
+      const nextFixed = [...(settings.fixedExpenses || []), newItem];
+      await AsyncStorage.setItem(
+        OFFLINE_SETTINGS_KEY,
+        JSON.stringify({ ...settings, fixedExpenses: nextFixed })
+      );
+      return { item: newItem, fixedExpenses: nextFixed };
+    }
+  },
+
+  async deleteFixedExpense(id) {
+    try {
+      return await request(`/expenses/fixed/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      const nextFixed = (settings.fixedExpenses || []).filter((f) => f.id !== id);
+      await AsyncStorage.setItem(
+        OFFLINE_SETTINGS_KEY,
+        JSON.stringify({ ...settings, fixedExpenses: nextFixed })
+      );
+      return { success: true, fixedExpenses: nextFixed };
+    }
+  },
+
+  async generateFixedExpenses({ month, year } = {}) {
+    try {
+      return await request('/expenses/generate-fixed', {
+        method: 'POST',
+        body: JSON.stringify({ month, year }),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const now = new Date();
+      const targetMonth = month !== undefined && month >= 0 ? month : now.getMonth();
+      const targetYear = year || now.getFullYear();
+      const competenciaMes = `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}`;
+      const settings = await getOfflineSettings();
+      const templates = (settings.fixedExpenses || []).filter((t) => t.ativo !== false);
+      const list = await this.listExpenses();
+      const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      const created = [];
+      let skippedCount = 0;
+
+      for (const tpl of templates) {
+        const exists = list.some(
+          (e) => e.competenciaMes === competenciaMes && e.fixedTemplateId === tpl.id
+        );
+        if (exists) {
+          skippedCount += 1;
+          continue;
+        }
+        const day = Math.min(maxDay, Math.max(1, Number(tpl.diaVencimento) || 10));
+        const item = {
+          id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          descricao: tpl.descricao,
+          categoria: tpl.categoria || 'Impostos / Contabilidade',
+          valor: Number(tpl.valor) || 0,
+          data: `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(day).padStart(
+            2,
+            '0'
+          )}T12:00:00.000Z`,
+          statusPagamento: 'pendente',
+          fornecedor: tpl.fornecedor || '',
+          observacao: `Despesa fixa mensal (Venc. dia ${day})`,
+          isFixa: true,
+          fixedTemplateId: tpl.id,
+          competenciaMes,
+        };
+        list.unshift(item);
+        created.push(item);
+      }
+      await AsyncStorage.setItem(OFFLINE_EXPENSES_KEY, JSON.stringify(list));
+      return { competenciaMes, createdCount: created.length, skippedCount, created };
+    }
+  },
+
+  // CATÁLOGO DE SERVIÇOS E PREÇOS PADRÃO
+  async listCatalog() {
+    try {
+      return await request('/catalog');
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      return settings.serviceCatalog || DEFAULT_CATALOG_FALLBACK;
+    }
+  },
+
+  async createCatalogItem(payload) {
+    try {
+      return await request('/catalog', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      const item = {
+        id: `cat-${Date.now()}`,
+        nome: String(payload.nome || '').trim(),
+        valorPadrao: Math.max(0, Number(payload.valorPadrao) || 0),
+        ativo: true,
+      };
+      const catalog = [...(settings.serviceCatalog || DEFAULT_CATALOG_FALLBACK), item];
+      await AsyncStorage.setItem(
+        OFFLINE_SETTINGS_KEY,
+        JSON.stringify({ ...settings, serviceCatalog: catalog })
+      );
+      return { item, catalog };
+    }
+  },
+
+  async updateCatalogItem(id, payload) {
+    try {
+      return await request(`/catalog/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      const catalog = (settings.serviceCatalog || DEFAULT_CATALOG_FALLBACK).map((c) =>
+        c.id === id
+          ? {
+              ...c,
+              ...(payload.nome !== undefined ? { nome: String(payload.nome).trim() } : {}),
+              ...(payload.valorPadrao !== undefined
+                ? { valorPadrao: Math.max(0, Number(payload.valorPadrao) || 0) }
+                : {}),
+              ...(payload.ativo !== undefined ? { ativo: Boolean(payload.ativo) } : {}),
+            }
+          : c
+      );
+      await AsyncStorage.setItem(
+        OFFLINE_SETTINGS_KEY,
+        JSON.stringify({ ...settings, serviceCatalog: catalog })
+      );
+      return { catalog };
+    }
+  },
+
+  async deleteCatalogItem(id) {
+    try {
+      return await request(`/catalog/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const settings = await getOfflineSettings();
+      const catalog = (settings.serviceCatalog || DEFAULT_CATALOG_FALLBACK).filter(
+        (c) => c.id !== id
+      );
+      await AsyncStorage.setItem(
+        OFFLINE_SETTINGS_KEY,
+        JSON.stringify({ ...settings, serviceCatalog: catalog })
+      );
+      return { success: true, catalog };
+    }
+  },
+
   // OCR DE FOTO DA ORDEM DE SERVIÇO (SS)
   async scanServiceOrderPhoto(imageBase64) {
     try {
@@ -735,17 +936,7 @@ export const api = {
       return res.extracted;
     } catch (err) {
       if (!isNetworkFailure(err)) throw err;
-      const Tesseract = require('tesseract.js');
-      const dataUrl = String(imageBase64).startsWith('data:')
-        ? imageBase64
-        : `data:image/jpeg;base64,${imageBase64}`;
-      const result = await Tesseract.recognize(dataUrl, 'por+eng');
-      const parsed = parseSolicitacaoServico(result?.data?.text || '');
-      return {
-        ...parsed,
-        rawText: result?.data?.text || '',
-        fotoPreview: dataUrl,
-      };
+      return runClientOcrFallback(imageBase64);
     }
   },
 

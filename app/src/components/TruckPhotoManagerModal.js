@@ -110,11 +110,11 @@ export default function TruckPhotoManagerModal({
 
       if (result?.didCancel || !result?.assets?.[0]) return;
       const asset = result.assets[0];
-      const rawData = asset.uri || asset.base64;
+      const rawData = asset.base64 || asset.uri;
       if (!rawData) return;
 
       setAddingPhoto(true);
-      const compressedUrl = await compressImageDataUrl(rawData, 960, 0.72);
+      const compressedUrl = await compressImageDataUrl(rawData, 960, 0.72, asset.type);
       const newPhoto = {
         id: `foto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         tipo: selectedType,

@@ -13,10 +13,12 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
+import ServiceCatalogConfigCard from '../components/ServiceCatalogConfigCard';
+import CertificateExpiryBanner from '../components/CertificateExpiryBanner';
 
 export default function AdminPanel() {
   const { theme } = useTheme();
-  const { user, dbStatus, refreshSession } = useAuth();
+  const { user, dbStatus, isAdmin, refreshSession } = useAuth();
   const styles = getStyles(theme);
 
   const [team, setTeam] = useState([]);
@@ -59,7 +61,7 @@ export default function AdminPanel() {
     setLoading(true);
     try {
       const [teamList, certRes] = await Promise.all([
-        api.listTeam(),
+        isAdmin ? api.listTeam() : Promise.resolve([]),
         api.getCertificateInfo(),
       ]);
       setTeam(teamList);
@@ -78,11 +80,11 @@ export default function AdminPanel() {
       }
       refreshSession();
     } catch (err) {
-      notify('Erro', err.message || 'Falha ao carregar painel administrativo.');
+      notify('Erro', err.message || 'Falha ao carregar configurações.');
     } finally {
       setLoading(false);
     }
-  }, [refreshSession]);
+  }, [isAdmin, refreshSession]);
 
   useEffect(() => {
     loadAdminData();
@@ -122,16 +124,26 @@ export default function AdminPanel() {
     }
   };
 
-  const handleDeleteMember = async (m) => {
+  const handleDeleteMember = (m) => {
+    const runDelete = async () => {
+      try {
+        await api.deleteTeamMember(m.id);
+        loadAdminData();
+      } catch (err) {
+        notify('Erro', err.message);
+      }
+    };
+
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      if (!window.confirm(`Remover o acesso de ${m.name} (${m.email})?`)) return;
+      if (window.confirm(`Remover o acesso de ${m.name} (${m.email})?`)) {
+        runDelete();
+      }
+      return;
     }
-    try {
-      await api.deleteTeamMember(m.id);
-      loadAdminData();
-    } catch (err) {
-      notify('Erro', err.message);
-    }
+    Alert.alert('Remover Membro', `Deseja remover o acesso de ${m.name} (${m.email})?`, [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Remover', style: 'destructive', onPress: runDelete },
+    ]);
   };
 
   const handlePickCertificateFile = () => {
@@ -206,17 +218,27 @@ export default function AdminPanel() {
     }
   };
 
-  const handleRemoveCertificate = async () => {
+  const handleRemoveCertificate = () => {
+    const runRemove = async () => {
+      try {
+        await api.deleteCertificate();
+        setCertInfo(null);
+        loadAdminData();
+      } catch (err) {
+        notify('Erro', err.message);
+      }
+    };
+
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      if (!window.confirm('Deseja remover o certificado digital salvo?')) return;
+      if (window.confirm('Deseja remover o certificado digital salvo?')) {
+        runRemove();
+      }
+      return;
     }
-    try {
-      await api.deleteCertificate();
-      setCertInfo(null);
-      loadAdminData();
-    } catch (err) {
-      notify('Erro', err.message);
-    }
+    Alert.alert('Remover Certificado', 'Deseja remover o certificado digital salvo?', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Remover', style: 'destructive', onPress: runRemove },
+    ]);
   };
 
   const handleChangeAdminPassword = async () => {
@@ -239,7 +261,9 @@ export default function AdminPanel() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.pageTitle}>⚙️ Painel do Administrador</Text>
+      <Text style={styles.pageTitle}>
+        {isAdmin ? '⚙️ Configurações & Painel do Administrador' : '⚙️ Configurações da Empresa'}
+      </Text>
       <Text style={styles.pageSubtitle}>
         Logado como <Text style={{ fontWeight: '800', color: theme.text }}>{user?.email}</Text>
       </Text>
@@ -248,7 +272,11 @@ export default function AdminPanel() {
         <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} />
       ) : null}
 
-      {/* SEÇÃO 1: GESTÃO DE EQUIPE E CARGOS */}
+      {/* CATÁLOGO DE SERVIÇOS E PREÇOS PADRÃO (Disponível p/ Admin e Dono da Empresa) */}
+      <ServiceCatalogConfigCard />
+
+      {/* SEÇÃO 1: GESTÃO DE EQUIPE E CARGOS (Exclusivo Admin) */}
+      {isAdmin ? (
       <View style={styles.sectionCard}>
         <Text style={styles.sectionTitle}>👥 Equipe, Cargos & Acessos</Text>
         <Text style={styles.sectionDesc}>
@@ -401,15 +429,28 @@ export default function AdminPanel() {
           )}
         </View>
       </View>
+      ) : null}
 
       {/* SEÇÃO 2: CERTIFICADO DIGITAL */}
       <View style={styles.sectionCard}>
         <Text style={styles.sectionTitle}>🔐 Certificado Digital (A1 - .pfx / .p12)</Text>
         <Text style={styles.sectionDesc}>
-          Restrito por padrão ao Administrador do sistema e ao Dono / Responsável da Empresa. Abaixo você pode liberar ou bloquear o acesso do Contador ao certificado.
+          {isAdmin
+            ? 'Restrito por padrão ao Administrador do sistema e ao Dono / Responsável da Empresa. Abaixo você pode liberar ou bloquear o acesso do Contador ao certificado e acompanhar a validade.'
+            : 'Gerencie o arquivo .pfx/.p12 da empresa e acompanhe o alerta preventivo de vencimento.'}
         </Text>
 
-        {/* Controle Configurável de Acesso do Contador ao Certificado Digital */}
+        {/* Alerta / Status de Vencimento do Certificado Digital */}
+        {(certInfo || validUntil) ? (
+          <CertificateExpiryBanner
+            validUntil={validUntil || certInfo?.validUntil}
+            fileName={certInfo?.fileName}
+            showWhenValid={true}
+          />
+        ) : null}
+
+        {/* Controle Configurável de Acesso do Contador ao Certificado Digital (Exclusivo Admin) */}
+        {isAdmin ? (
         <View
           style={{
             backgroundColor: theme.cardAlt,
@@ -485,6 +526,7 @@ export default function AdminPanel() {
             </Text>
           </TouchableOpacity>
         </View>
+        ) : null}
 
         {certInfo ? (
           <View style={styles.activeCertBox}>
@@ -497,11 +539,13 @@ export default function AdminPanel() {
                 {certInfo.validUntil ? `Validade: ${certInfo.validUntil}` : 'Sem validade informada'}
               </Text>
             </View>
-            <TouchableOpacity style={styles.removeCertBtn} onPress={handleRemoveCertificate}>
-              <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 12 }}>
-                Remover Certificado
-              </Text>
-            </TouchableOpacity>
+            {isAdmin ? (
+              <TouchableOpacity style={styles.removeCertBtn} onPress={handleRemoveCertificate}>
+                <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 12 }}>
+                  Remover Certificado
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : null}
 
@@ -585,30 +629,34 @@ export default function AdminPanel() {
         </TouchableOpacity>
       </View>
 
-      {/* SEÇÃO 3: STATUS MONGODB & SENHA ADMIN */}
+      {/* SEÇÃO 3: SEGURANÇA (E STATUS MONGODB EXCLUSIVO DO ADMIN) */}
       <View style={styles.sectionCard}>
-        <Text style={styles.sectionTitle}>🗄️ Banco de Dados MongoDB & Segurança</Text>
-        <View style={styles.dbBox}>
-          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 14 }}>
-            Status atual:{' '}
-            <Text
-              style={{
-                color: dbStatus?.mongoConnected ? theme.success : theme.warning,
-              }}
-            >
-              {dbStatus?.mongoConnected
-                ? '✅ Conectado ao MongoDB'
-                : '⏳ Estrutura MongoDB pronta (Aguardando MONGODB_URI em app/.env)'}
+        <Text style={styles.sectionTitle}>
+          {isAdmin ? '🗄️ Banco de Dados MongoDB & Segurança' : '🔒 Segurança da Conta'}
+        </Text>
+        {isAdmin ? (
+          <View style={[styles.dbBox, { marginBottom: 18 }]}>
+            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 14 }}>
+              Status atual:{' '}
+              <Text
+                style={{
+                  color: dbStatus?.mongoConnected ? theme.success : theme.warning,
+                }}
+              >
+                {dbStatus?.mongoConnected
+                  ? '✅ Conectado ao MongoDB'
+                  : '⏳ Estrutura MongoDB pronta (Aguardando MONGODB_URI em app/.env)'}
+              </Text>
             </Text>
-          </Text>
-          <Text style={[styles.mutedInfo, { marginTop: 4 }]}>
-            {dbStatus?.mongoConnected
-              ? 'Todos os usuários, ordens de serviço (SS) e certificados estão sendo gravados diretamente no seu cluster MongoDB.'
-              : 'Enquanto você não preencher a variável MONGODB_URI no arquivo app/.env, o sistema salva tudo automaticamente no banco local de contingência sem perder nenhum dado.'}
-          </Text>
-        </View>
+            <Text style={[styles.mutedInfo, { marginTop: 4 }]}>
+              {dbStatus?.mongoConnected
+                ? 'Todos os usuários, ordens de serviço (SS), catálogo de preços e certificados estão sendo gravados diretamente no seu cluster MongoDB.'
+                : 'Enquanto você não preencher a variável MONGODB_URI no arquivo app/.env, o sistema salva tudo automaticamente no banco local de contingência sem perder nenhum dado.'}
+            </Text>
+          </View>
+        ) : null}
 
-        <Text style={[styles.subHeading, { marginTop: 18 }]}>Alterar Senha do Administrador</Text>
+        <Text style={styles.subHeading}>Alterar Minha Senha de Acesso</Text>
         <View style={styles.rowWrap}>
           <View style={{ flex: 1, minWidth: 190 }}>
             <Text style={styles.label}>Senha Atual</Text>

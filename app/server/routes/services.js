@@ -1,6 +1,7 @@
 const express = require('express');
 const { store } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { compressBase64Image, compressPhotosArray } = require('../utils/imageProcessor');
 
 const router = express.Router();
 
@@ -52,6 +53,27 @@ const WORKFLOW_PERMISSIONS_BY_ROLE = {
 function canSetWorkflowStage(role, stage) {
   const allowed = WORKFLOW_PERMISSIONS_BY_ROLE[role] || [];
   return allowed.includes(stage);
+}
+
+// Parser seguro que aceita DD/MM/AAAA, AAAA-MM-DD ou ISO sem gerar Invalid Date nem voltar 1 dia no fuso BR
+function parseSafeDate(val, fallback = new Date()) {
+  if (!val) return fallback;
+  if (val instanceof Date && !Number.isNaN(val.getTime())) return val;
+  const s = String(val).trim();
+  const brMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (brMatch) {
+    const [, dd, mm, yyyy] = brMatch;
+    const d = new Date(`${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}T12:00:00.000Z`);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  const isoDateOnly = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (isoDateOnly) {
+    const [, yyyy, mm, dd] = isoDateOnly;
+    const d = new Date(`${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}T12:00:00.000Z`);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  const parsed = new Date(s);
+  return Number.isNaN(parsed.getTime()) ? fallback : parsed;
 }
 
 function appendHistory(existingHistory, { etapa, usuario, cargo, observacao }) {
@@ -155,11 +177,21 @@ router.post('/', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async
 
     const actor = req.user.name ? `${req.user.name} (${req.user.email})` : req.user.email;
 
+    // Compressão automática das fotos do caminhão e preview via sharp no servidor
+    const compressedPhotos = Array.isArray(body.fotosCaminhao)
+      ? await compressPhotosArray(body.fotosCaminhao)
+      : [];
+    const compressedPreview = body.fotoPreview
+      ? await compressBase64Image(body.fotoPreview, { maxWidth: 640, quality: 68 })
+      : '';
+
     const created = await store.createService({
       ...body,
       ss,
       ordem: ss,
       chassi,
+      fotoPreview: compressedPreview,
+      fotosCaminhao: compressedPhotos,
       valor: hasValue ? Number(body.valor) : 0,
       valorPendente: body.valorPendente !== undefined ? Boolean(body.valorPendente) : !hasValue,
       workflowStatus,
@@ -214,16 +246,24 @@ router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), a
     }
 
     const actor = req.user.name ? `${req.user.name} (${req.user.email})` : req.user.email;
-    const emissaoDate = dataEmissaoNf ? new Date(dataEmissaoNf) : new Date();
+    const emissaoDate = parseSafeDate(dataEmissaoNf, new Date());
     const previsaoDate = new Date(emissaoDate.getTime() + 15 * DAY_MS);
     const numVal = Math.max(0, Number(valor) || 0);
+    // Somente Admin e Dono ('owner') podem marcar pagamento como 'recebido' na importação
+    const canMarkPaid = req.user.role === 'admin' || req.user.role === 'owner';
+    const isPaid = canMarkPaid && pagamentoStatus === 'recebido';
+
+    const optimizedInvoiceUrl =
+      String(tipoArquivo || '').startsWith('image/') || String(urlArquivo).startsWith('data:image/')
+        ? await compressBase64Image(urlArquivo, { maxWidth: 1600, quality: 78 })
+        : urlArquivo;
 
     const newInvoice = {
       id: `nf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       numeroNf: String(numeroNf || '').trim(),
       nomeArquivo: String(nomeArquivo || `NF-${numeroNf || Date.now()}`).trim(),
       tipoArquivo: tipoArquivo || 'application/pdf',
-      urlArquivo,
+      urlArquivo: optimizedInvoiceUrl,
       valorNf: numVal,
       observacao: String(observacao || 'Importação de nota já emitida').trim(),
       enviadoPor: actor,
@@ -241,7 +281,6 @@ router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), a
         ...(Array.isArray(existingSvc.notasFiscais) ? existingSvc.notasFiscais : []),
       ];
       const finalVal = numVal > 0 ? numVal : Number(existingSvc.valor) || 0;
-      const isPaid = pagamentoStatus === 'recebido';
 
       const updated = await store.updateService(serviceId, {
         notasFiscais: updatedInvoices,
@@ -252,7 +291,7 @@ router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), a
         valorPendente: finalVal <= 0,
         pagamentoStatus: isPaid ? 'recebido' : 'a_receber',
         dataPrevisaoRecebimento: previsaoDate,
-        dataRecebimento: isPaid ? (dataRecebimento ? new Date(dataRecebimento) : previsaoDate) : null,
+        dataRecebimento: isPaid ? parseSafeDate(dataRecebimento, previsaoDate) : null,
         workflowStatus: existingSvc.workflowStatus === 'concluido_enviado' ? 'concluido_enviado' : 'nota_emitida',
         status:
           existingSvc.workflowStatus === 'concluido_enviado'
@@ -272,7 +311,6 @@ router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), a
     const cleanNf = String(numeroNf || '').trim();
     const finalSs = String(ss || (cleanNf ? `NF-${cleanNf}` : `HIST-${Date.now().toString().slice(-5)}`)).trim();
     const finalChassi = String(chassi || placa || `NF-${cleanNf || 'AVULSA'}`).trim();
-    const isPaid = pagamentoStatus === 'recebido';
 
     const created = await store.createService({
       ss: finalSs,
@@ -294,7 +332,7 @@ router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), a
       dataEmissaoNf: emissaoDate,
       pagamentoStatus: isPaid ? 'recebido' : 'a_receber',
       dataPrevisaoRecebimento: previsaoDate,
-      dataRecebimento: isPaid ? (dataRecebimento ? new Date(dataRecebimento) : previsaoDate) : null,
+      dataRecebimento: isPaid ? parseSafeDate(dataRecebimento, previsaoDate) : null,
       data: emissaoDate,
       origemCadastro: 'importacao_lote',
       historicoFluxo: [
@@ -316,11 +354,32 @@ router.post('/import-invoice', requireRole(['owner', 'fiscal', 'accountant']), a
   }
 });
 
-// 7. ATUALIZAR DADOS DA SS (Admin, Dono, Chefe, Assistente e Fiscal)
+// 7. ATUALIZAR DADOS DA SS (Whitelist estrita p/ evitar Mass Assignment em campos financeiros/fiscais)
 router.put('/:id', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async (req, res) => {
   try {
     const body = req.body || {};
-    const updates = { ...body };
+    const ALLOWED_FIELDS = [
+      'ss',
+      'ordem',
+      'chassi',
+      'placa',
+      'modelo',
+      'vin',
+      'cliente',
+      'cnpjCliente',
+      'descricao',
+      'servicoRealizado',
+      'valor',
+      'fotosCaminhao',
+      'workflowStatus',
+    ];
+
+    const updates = {};
+    for (const key of ALLOWED_FIELDS) {
+      if (body[key] !== undefined) {
+        updates[key] = body[key];
+      }
+    }
 
     // Se enviou workflowStatus na edição, valida se o cargo tem permissão
     if (updates.workflowStatus) {
@@ -336,14 +395,15 @@ router.put('/:id', requireRole(['owner', 'manager', 'assistant', 'fiscal']), asy
       }
     }
 
-    // Não sobrescreve fotosCaminhao com array sem URL caso venha da listagem leve
+    // Não sobrescreve fotosCaminhao com array sem URL caso venha da listagem leve; comprime novas fotos via sharp
     if (Array.isArray(updates.fotosCaminhao)) {
       const hasMissingUrl = updates.fotosCaminhao.some((f) => !f.url);
       if (hasMissingUrl) {
         delete updates.fotosCaminhao;
+      } else {
+        updates.fotosCaminhao = await compressPhotosArray(updates.fotosCaminhao);
       }
     }
-    delete updates.notasFiscais;
 
     if (updates.valor !== undefined) {
       const parsedVal = Number(updates.valor) || 0;
@@ -389,7 +449,8 @@ router.patch('/:id/value', requireRole(['owner', 'manager', 'assistant', 'fiscal
 
 router.patch('/:id/photos', requireRole(['owner', 'manager', 'assistant', 'fiscal']), async (req, res) => {
   try {
-    const fotosCaminhao = Array.isArray(req.body?.fotosCaminhao) ? req.body.fotosCaminhao : [];
+    const rawPhotos = Array.isArray(req.body?.fotosCaminhao) ? req.body.fotosCaminhao : [];
+    const fotosCaminhao = await compressPhotosArray(rawPhotos);
     const updated = await store.updateService(req.params.id, { fotosCaminhao }, { stripMedia: false });
     if (!updated) {
       return res.status(404).json({ error: 'Serviço não encontrado.' });
@@ -474,7 +535,7 @@ router.post('/:id/invoices', requireRole(['owner', 'accountant', 'fiscal']), asy
     }
 
     const actor = req.user.name ? `${req.user.name} (${req.user.email})` : req.user.email;
-    const emissaoDate = dataEmissaoNf ? new Date(dataEmissaoNf) : new Date();
+    const emissaoDate = parseSafeDate(dataEmissaoNf, new Date());
     const previsaoDate = new Date(emissaoDate.getTime() + 15 * DAY_MS);
 
     let existingInvoices = Array.isArray(service.notasFiscais) ? [...service.notasFiscais] : [];
@@ -482,12 +543,17 @@ router.post('/:id/invoices', requireRole(['owner', 'accountant', 'fiscal']), asy
       existingInvoices = existingInvoices.filter((inv) => inv.id !== replaceInvoiceId);
     }
 
+    const optimizedInvoiceUrl =
+      String(tipoArquivo || '').startsWith('image/') || String(urlArquivo).startsWith('data:image/')
+        ? await compressBase64Image(urlArquivo, { maxWidth: 1600, quality: 78 })
+        : urlArquivo;
+
     const newInvoice = {
       id: `nf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       numeroNf: String(numeroNf || '').trim(),
       nomeArquivo: String(nomeArquivo || `NF-${Date.now()}`).trim(),
       tipoArquivo: tipoArquivo || 'application/pdf',
-      urlArquivo,
+      urlArquivo: optimizedInvoiceUrl,
       valorNf: Number(valorNf) || service.valor || 0,
       observacao: String(observacao || '').trim(),
       enviadoPor: actor,
@@ -508,7 +574,10 @@ router.post('/:id/invoices', requireRole(['owner', 'accountant', 'fiscal']), asy
       valor: nextValor,
       valorPendente: Number(nextValor || 0) <= 0,
       pagamentoStatus: service.pagamentoStatus === 'recebido' ? 'recebido' : 'a_receber',
-      dataPrevisaoRecebimento: service.dataPrevisaoRecebimento || previsaoDate,
+      // Se substituiu a nota fiscal ou ainda não tinha previsão, recalcula D+15 pela emissão da nova NF
+      dataPrevisaoRecebimento: replaceInvoiceId
+        ? previsaoDate
+        : service.dataPrevisaoRecebimento || previsaoDate,
       workflowStatus:
         service.workflowStatus === 'concluido_enviado' ? 'concluido_enviado' : 'nota_emitida',
       status:
@@ -574,11 +643,7 @@ router.delete('/:id/invoices/:invoiceId', requireRole(['owner', 'accountant', 'f
 router.patch('/:id/nf', requireRole(['owner', 'accountant', 'fiscal']), async (req, res) => {
   try {
     const { nfEmitida, numeroNf, dataEmissaoNf, workflowStatus } = req.body || {};
-    const emissaoDate = nfEmitida
-      ? dataEmissaoNf
-        ? new Date(dataEmissaoNf)
-        : new Date()
-      : null;
+    const emissaoDate = nfEmitida ? parseSafeDate(dataEmissaoNf, new Date()) : null;
 
     const updates = {
       nfEmitida: Boolean(nfEmitida),
@@ -618,14 +683,14 @@ router.patch('/:id/payment', requireRole(['owner']), async (req, res) => {
     if (pagamentoStatus && ['aguardando_nf', 'a_receber', 'recebido'].includes(pagamentoStatus)) {
       updates.pagamentoStatus = pagamentoStatus;
       if (pagamentoStatus === 'recebido') {
-        updates.dataRecebimento = dataRecebimento ? new Date(dataRecebimento) : new Date();
+        updates.dataRecebimento = parseSafeDate(dataRecebimento, new Date());
       } else {
         updates.dataRecebimento = null;
       }
     }
     if (dataPrevisaoRecebimento !== undefined) {
       updates.dataPrevisaoRecebimento = dataPrevisaoRecebimento
-        ? new Date(dataPrevisaoRecebimento)
+        ? parseSafeDate(dataPrevisaoRecebimento, null)
         : null;
     }
     if (observacaoPagamento !== undefined) {

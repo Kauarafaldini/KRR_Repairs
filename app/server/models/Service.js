@@ -189,6 +189,7 @@ const serviceSchema = new mongoose.Schema(
         },
         url: { type: String, required: true },
         legenda: { type: String, default: '' },
+        compressed: { type: Boolean, default: false },
         data: { type: Date, default: Date.now },
       },
     ],

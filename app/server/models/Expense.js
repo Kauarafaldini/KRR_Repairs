@@ -39,6 +39,21 @@ const expenseSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    isFixa: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    fixedTemplateId: {
+      type: String,
+      default: '',
+      index: true,
+    },
+    competenciaMes: {
+      type: String,
+      default: '',
+      index: true,
+    },
     createdBy: {
       type: String,
       default: '',

@@ -12,6 +12,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
+import { getWorkflowMeta, normalizeWorkflowKey } from '../utils/workflow';
 import TruckPhotoManagerModal from '../components/TruckPhotoManagerModal';
 
 function formatBRL(val) {
@@ -23,7 +24,7 @@ function formatBRL(val) {
 
 export default function TruckHistory({ initialQuery = '', onClearInitialQuery }) {
   const { theme } = useTheme();
-  const { canManageServices } = useAuth();
+  const { canManageServices, canSeeCompanyFinance } = useAuth();
   const styles = getStyles(theme);
 
   const [services, setServices] = useState([]);
@@ -154,13 +155,15 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
           <Text style={[styles.kpiValue, { color: theme.accent }]}>{recurringCount}</Text>
           <Text style={styles.kpiSub}>com 2 ou mais passagens</Text>
         </View>
-        <View style={styles.kpiCard}>
-          <Text style={styles.kpiLabel}>Receita Média / Caminhão</Text>
-          <Text style={[styles.kpiValue, { color: theme.success }]}>
-            R$ {formatBRL(avgPerTruck)}
-          </Text>
-          <Text style={styles.kpiSub}>acumulado histórico por veículo</Text>
-        </View>
+        {canSeeCompanyFinance ? (
+          <View style={styles.kpiCard}>
+            <Text style={styles.kpiLabel}>Receita Média / Caminhão</Text>
+            <Text style={[styles.kpiValue, { color: theme.success }]}>
+              R$ {formatBRL(avgPerTruck)}
+            </Text>
+            <Text style={styles.kpiSub}>acumulado histórico por veículo</Text>
+          </View>
+        ) : null}
       </View>
 
       {/* Barra de Pesquisa por Chassi ou Placa */}
@@ -250,8 +253,12 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
                 </View>
 
                 <View style={styles.truckRight}>
-                  <Text style={styles.totalLabel}>Total Acumulado</Text>
-                  <Text style={styles.totalValue}>R$ {formatBRL(truck.totalSpent)}</Text>
+                  {canSeeCompanyFinance ? (
+                    <>
+                      <Text style={styles.totalLabel}>Total Acumulado</Text>
+                      <Text style={styles.totalValue}>R$ {formatBRL(truck.totalSpent)}</Text>
+                    </>
+                  ) : null}
                   <Text style={styles.expandHint}>
                     {isOpen ? '▲ Ocultar Prontuário' : '▼ Ver Histórico Completo'}
                   </Text>
@@ -266,6 +273,9 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
                   {truck.visits.map((v, idx) => {
                     const photosList = Array.isArray(v.fotosCaminhao) ? v.fotosCaminhao : [];
                     const isPending = v.valorPendente || Number(v.valor || 0) <= 0;
+                    const wfKey = normalizeWorkflowKey(v);
+                    const wfMeta = getWorkflowMeta(v);
+                    const isConcluded = wfKey === 'concluido_enviado' || wfKey === 'nota_emitida';
 
                     return (
                       <View key={String(v.id || v._id || idx)} style={styles.visitItem}>
@@ -279,8 +289,7 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
                               style={[
                                 styles.statusTag,
                                 {
-                                  backgroundColor:
-                                    v.status === 'Lançado' ? theme.successSoft : theme.card,
+                                  backgroundColor: isConcluded ? theme.successSoft : theme.card,
                                 },
                               ]}
                             >
@@ -288,11 +297,10 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
                                 style={{
                                   fontSize: 11,
                                   fontWeight: '700',
-                                  color:
-                                    v.status === 'Lançado' ? theme.success : theme.textSecondary,
+                                  color: isConcluded ? theme.success : theme.textSecondary,
                                 }}
                               >
-                                {v.status}
+                                {wfMeta.icon} {wfMeta.shortLabel}
                               </Text>
                             </View>
                             {v.nfEmitida ? (
@@ -304,14 +312,16 @@ export default function TruckHistory({ initialQuery = '', onClearInitialQuery })
                             ) : null}
                           </View>
 
-                          <Text
-                            style={[
-                              styles.visitAmount,
-                              { color: isPending ? theme.warning : theme.success },
-                            ]}
-                          >
-                            {isPending ? '⏳ Valor a definir' : `R$ ${formatBRL(v.valor)}`}
-                          </Text>
+                          {canSeeCompanyFinance ? (
+                            <Text
+                              style={[
+                                styles.visitAmount,
+                                { color: isPending ? theme.warning : theme.success },
+                              ]}
+                            >
+                              {isPending ? '⏳ Valor a definir' : `R$ ${formatBRL(v.valor)}`}
+                            </Text>
+                          ) : null}
                         </View>
 
                         {v.descricao ? (

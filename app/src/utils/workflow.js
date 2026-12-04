@@ -214,3 +214,171 @@ export function computeReceivableD15(service, defaultDays = 15) {
     emissionDate,
   };
 }
+
+export const DEFAULT_CATALOG_FALLBACK = [
+  { id: 'cat-1', nome: 'Montagem de Cabine', valorPadrao: 0, ativo: true },
+  { id: 'cat-2', nome: 'Desmontagem de Cabine', valorPadrao: 0, ativo: true },
+  { id: 'cat-3', nome: 'Instalação de Para-brisa', valorPadrao: 0, ativo: true },
+  { id: 'cat-4', nome: 'Instalação de Defletor', valorPadrao: 0, ativo: true },
+  { id: 'cat-5', nome: 'Sistema de Cabos da Cabine', valorPadrao: 0, ativo: true },
+  { id: 'cat-6', nome: 'Reparo Elétrico / Painel', valorPadrao: 0, ativo: true },
+  { id: 'cat-7', nome: 'Alinhamento / Regulagem de Cabine', valorPadrao: 0, ativo: true },
+];
+
+export function isCatalogItemSelected(itemNome, currentDesc) {
+  if (!itemNome || !currentDesc) return false;
+  const target = String(itemNome).trim().toLowerCase();
+  return String(currentDesc)
+    .split(',')
+    .map((p) => p.trim().toLowerCase())
+    .includes(target);
+}
+
+// Alterna um serviço do catálogo na descrição e soma/subtrai automaticamente seu preço padrão no campo Valor
+export function toggleCatalogServiceSelection({ item, currentDesc = '', currentValor = '' }) {
+  const nome = String(item?.nome || '').trim();
+  if (!nome) {
+    return { selected: false, nextDesc: currentDesc, nextValor: currentValor };
+  }
+
+  const parts = String(currentDesc || '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const existsIdx = parts.findIndex((p) => p.toLowerCase() === nome.toLowerCase());
+  const rawValStr = String(currentValor ?? '').trim().replace(',', '.');
+  const parsedVal = Number(rawValStr) || 0;
+  const itemPrice = Math.max(0, Number(item?.valorPadrao) || 0);
+
+  if (existsIdx >= 0) {
+    parts.splice(existsIdx, 1);
+    const nextDesc = parts.join(', ');
+    if (itemPrice > 0) {
+      const reduced = Math.max(0, Math.round((parsedVal - itemPrice) * 100) / 100);
+      return {
+        selected: false,
+        nextDesc,
+        nextValor: reduced > 0 ? String(reduced) : '',
+      };
+    }
+    return {
+      selected: false,
+      nextDesc,
+      nextValor: String(currentValor ?? ''),
+    };
+  }
+
+  const nextDesc = [...parts, nome].join(', ');
+  if (itemPrice > 0) {
+    const summed = Math.round((parsedVal + itemPrice) * 100) / 100;
+    return {
+      selected: true,
+      nextDesc,
+      nextValor: String(summed),
+    };
+  }
+
+  return {
+    selected: true,
+    nextDesc,
+    nextValor: String(currentValor ?? ''),
+  };
+}
+
+// Analisa validade do Certificado Digital (.pfx/.p12) em DD/MM/AAAA ou AAAA-MM-DD e dispara alerta <= 30 dias
+export function computeCertificateExpiry(validUntil, alertDays = 30) {
+  const raw = String(validUntil || '').trim();
+  if (!raw) {
+    return {
+      hasDate: false,
+      state: 'unknown',
+      daysRemaining: null,
+      formattedDate: '',
+      title: '',
+      message: '',
+    };
+  }
+
+  let expiryDate = null;
+  const brMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (brMatch) {
+    const [, dd, mm, yyyy] = brMatch;
+    const d = new Date(Number(yyyy), Number(mm) - 1, Number(dd), 12, 0, 0);
+    if (!Number.isNaN(d.getTime())) expiryDate = d;
+  } else {
+    const isoMatch = raw.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (isoMatch) {
+      const [, yyyy, mm, dd] = isoMatch;
+      const d = new Date(Number(yyyy), Number(mm) - 1, Number(dd), 12, 0, 0);
+      if (!Number.isNaN(d.getTime())) expiryDate = d;
+    } else {
+      const fallback = new Date(raw);
+      if (!Number.isNaN(fallback.getTime())) expiryDate = fallback;
+    }
+  }
+
+  if (!expiryDate) {
+    return {
+      hasDate: false,
+      state: 'unknown',
+      daysRemaining: null,
+      formattedDate: raw,
+      title: '',
+      message: '',
+    };
+  }
+
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const expStart = new Date(expiryDate);
+  expStart.setHours(0, 0, 0, 0);
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const diffDays = Math.ceil((expStart.getTime() - todayStart.getTime()) / DAY_MS);
+  const formattedDate = expStart.toLocaleDateString('pt-BR');
+
+  if (diffDays < 0) {
+    return {
+      hasDate: true,
+      state: 'expired',
+      daysRemaining: diffDays,
+      formattedDate,
+      title: '🚨 Certificado Digital Vencido!',
+      message: `O certificado digital venceu há ${Math.abs(
+        diffDays
+      )} dia(s) (${formattedDate}). Renove e atualize o arquivo .pfx para não interromper a emissão de notas.`,
+    };
+  }
+
+  if (diffDays === 0) {
+    return {
+      hasDate: true,
+      state: 'expired',
+      daysRemaining: 0,
+      formattedDate,
+      title: '🚨 Certificado Digital Vence Hoje!',
+      message: `O certificado digital vence hoje (${formattedDate}). Providencie a renovação e envie o novo .pfx.`,
+    };
+  }
+
+  if (diffDays <= alertDays) {
+    return {
+      hasDate: true,
+      state: 'expiring_soon',
+      daysRemaining: diffDays,
+      formattedDate,
+      title: '⚠️ Certificado Digital Próximo do Vencimento',
+      message: `O certificado digital vence em ${diffDays} dia(s) (${formattedDate}). Programe a renovação com antecedência.`,
+    };
+  }
+
+  return {
+    hasDate: true,
+    state: 'valid',
+    daysRemaining: diffDays,
+    formattedDate,
+    title: '✅ Certificado Digital na Validade',
+    message: `Válido até ${formattedDate} (${diffDays} dias restantes).`,
+  };
+}

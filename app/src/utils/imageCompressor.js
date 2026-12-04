@@ -1,15 +1,46 @@
 import { Platform } from 'react-native';
+import RNFS from 'react-native-fs';
 
 /**
- * Redimensiona e comprime imagens no navegador para evitar sobrecarga no banco MongoDB,
- * mantendo ótima nitidez para visualização de Antes e Depois do caminhão.
+ * Normaliza, lê (se URI local no Android) e comprime imagens para salvar sempre
+ * uma Data URL válida (data:image/jpeg;base64,...) sem corromper URIs file://.
  */
-export async function compressImageDataUrl(rawUriOrBase64, maxWidth = 960, quality = 0.72) {
-  const dataUrl = String(rawUriOrBase64 || '').startsWith('data:')
-    ? String(rawUriOrBase64)
-    : `data:image/jpeg;base64,${rawUriOrBase64}`;
+export async function compressImageDataUrl(
+  rawUriOrBase64,
+  maxWidth = 960,
+  quality = 0.72,
+  mimeType = 'image/jpeg'
+) {
+  const input = String(rawUriOrBase64 || '').trim();
+  if (!input) return '';
 
-  if (Platform.OS !== 'web' || typeof document === 'undefined' || typeof Image === 'undefined') {
+  let dataUrl = '';
+
+  if (input.startsWith('data:')) {
+    dataUrl = input;
+  } else if (
+    input.startsWith('file://') ||
+    input.startsWith('content://') ||
+    input.startsWith('/')
+  ) {
+    // Em dispositivos nativos Android/iOS, lê o arquivo local caso base64 não tenha vindo direto
+    if (Platform.OS !== 'web' && RNFS && typeof RNFS.readFile === 'function') {
+      try {
+        const b64 = await RNFS.readFile(input, 'base64');
+        dataUrl = `data:${mimeType || 'image/jpeg'};base64,${b64}`;
+      } catch (_err) {
+        return input;
+      }
+    } else {
+      return input;
+    }
+  } else if (input.startsWith('http://') || input.startsWith('https://')) {
+    return input;
+  } else {
+    dataUrl = `data:${mimeType || 'image/jpeg'};base64,${input}`;
+  }
+
+  if (Platform.OS !== 'web' || typeof document === 'undefined' || typeof window === 'undefined') {
     return dataUrl;
   }
 
